@@ -14,6 +14,9 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/features/routing/dns"
+	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
 type Condition interface {
@@ -361,14 +364,13 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 	}
 	var dstIP string
 	var dstPort uint16
-	if s, ok := ctx.(*routing_session.Context); ok && s.Outbound != nil {
-		// request from dispatcher should always carry OriginalTarget
-		dst := s.Outbound.OriginalTarget
-		if dst.Address != nil && dst.Address.Family().IsIP() {
-			dstIP, dstPort = dst.Address.IP().String(), uint16(dst.Port)
-		}
+
+	// Sniffing may have replaced the target with a domain; use the socket's original destination.
+	if ip, port, ok := originalTargetOf(ctx); ok {
+		dstIP, dstPort = ip, port
 	}
-	pid, name, absPath, err := net.FindProcess(network, srcIP, srcPort, dstIP, dstPort)
+
+	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
 	if err != nil {
 		if err != net.ErrNotLocal {
 			errors.LogError(context.Background(), "Unables to find local process name: ", err)
@@ -392,6 +394,23 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		}
 	}
 	return false
+}
+
+// originalTargetOf returns the destination IP and port the connection was dispatched with, before
+// sniffing or any rewrite replaced the target by a domain.
+func originalTargetOf(ctx routing.Context) (string, uint16, bool) {
+	if rc, ok := ctx.(*dns.ResolvableContext); ok {
+		ctx = rc.Context
+	}
+	sc, ok := ctx.(*routing_session.Context)
+	if !ok || sc.Outbound == nil {
+		return "", 0, false
+	}
+	t := sc.Outbound.OriginalTarget
+	if !t.IsValid() || !t.Address.Family().IsIP() {
+		return "", 0, false
+	}
+	return t.Address.IP().String(), uint16(t.Port), true
 }
 
 // LocalOSMatcher matches the operating system Xray itself is running on. That never
