@@ -18,8 +18,11 @@ import (
 // __unknown_apps__ of the WebUI). The WebUI turns package names into UIDs when it builds the
 // config. "self/" still works: any socket owned by Xray's own UID reports Xray's PID.
 //
-// The socket tables are only readable by a privileged process (root mode); in a plain app
-// process the lookup fails with an error and the rule simply does not match.
+// Two ways to learn the UID, chosen at run time:
+//   - MV_UID_SOCK is set (non-root: xray is a child of the VPN app and cannot read /proc/net):
+//     ask the app, which calls ConnectivityManager.getConnectionOwnerUid (see find_uid_app.go);
+//   - otherwise (root mode): read the socket tables in /proc/net (see find_uid_procnet.go).
+// If the lookup fails with an error the rule simply does not match.
 
 const (
 	androidUIDCacheTTL = 3 * time.Second
@@ -41,7 +44,7 @@ func init() {
 	RegisterAndroidProcessFinder(findProcessByUID)
 }
 
-func findProcessByUID(network, srcIP string, srcPort uint16, _ string, _ uint16) (int, string, string, error) {
+func findProcessByUID(network, srcIP string, srcPort uint16, destIP string, destPort uint16) (int, string, string, error) {
 	ip := net.ParseIP(srcIP)
 	if ip == nil {
 		return 0, "", "", errors.New("invalid source address: ", srcIP)
@@ -51,7 +54,12 @@ func findProcessByUID(network, srcIP string, srcPort uint16, _ string, _ uint16)
 		return 0, "", "", ErrNotLocal
 	}
 
+	appSock := os.Getenv("MV_UID_SOCK")
+
 	key := network + "|" + ip.String() + "|" + strconv.Itoa(int(srcPort))
+	if appSock != "" {
+		key += "|" + destIP + "|" + strconv.Itoa(int(destPort)) // the app's lookup needs the whole 5-tuple
+	}
 	now := time.Now()
 
 	androidUIDCacheMu.Lock()
@@ -59,7 +67,15 @@ func findProcessByUID(network, srcIP string, srcPort uint16, _ string, _ uint16)
 	androidUIDCacheMu.Unlock()
 
 	if !ok || now.After(entry.expires) {
-		uid, found, err := procNetUIDLookup("/proc/net", network, ip, srcPort)
+		var uid int
+		var found bool
+		var err error
+		if appSock != "" {
+			uid, err = appUIDLookup(appSock, network, ip.String(), srcPort, destIP, destPort)
+			found = uid >= 0
+		} else {
+			uid, found, err = procNetUIDLookup("/proc/net", network, ip, srcPort)
+		}
 		if err != nil {
 			return 0, "", "", err
 		}
