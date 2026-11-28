@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/routing/dns"
+	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
 type Condition interface {
@@ -369,6 +370,11 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		dstPort = uint16(ctx.GetTargetPort())
 	}
 
+	// sniffing may have replaced the target with a domain: the original destination is what the socket has
+	if ip, port, ok := originalTargetOf(ctx); ok {
+		dstIP, dstPort = ip, port
+	}
+
 	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
 	if err != nil {
 		if err != net.ErrNotLocal {
@@ -393,6 +399,23 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		}
 	}
 	return false
+}
+
+// originalTargetOf returns the destination IP and port the connection was dispatched with, before
+// sniffing or any rewrite replaced the target by a domain.
+func originalTargetOf(ctx routing.Context) (string, uint16, bool) {
+	if rc, ok := ctx.(*dns.ResolvableContext); ok {
+		ctx = rc.Context
+	}
+	sc, ok := ctx.(*routing_session.Context)
+	if !ok || sc.Outbound == nil {
+		return "", 0, false
+	}
+	t := sc.Outbound.OriginalTarget
+	if !t.IsValid() || !t.Address.Family().IsIP() {
+		return "", 0, false
+	}
+	return t.Address.IP().String(), uint16(t.Port), true
 }
 
 // LocalOSMatcher matches the operating system Xray itself is running on. That never
