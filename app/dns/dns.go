@@ -323,14 +323,38 @@ func (s *DNS) LookupIP(ctx context.Context, domain string, option dns.IPOption) 
 	}
 }
 
-func (s *DNS) sortClients(domain string) []*Client {
+// sortClients returns the clients to try for domain, in order. Clients that do
+// not serve purpose are left out first; the remaining ones are ordered as:
+//
+//  1. clients dedicated to the purpose (no domain rules of their own),
+//  2. clients whose domain rules match, in rule order,
+//  3. the rest in configuration order, unless fallback is disabled.
+//
+// A dedicated client counts as a match for disableFallbackIfMatch and is not
+// subject to skipFallback, since the purpose is what selects it.
+func (s *DNS) sortClients(domain string, purpose dns.Purpose) []*Client {
 	clients := make([]*Client, 0, len(s.clients))
 	clientUsed := make([]bool, len(s.clients))
 	clientNames := make([]string, 0, len(s.clients))
 	domainRules := []string{}
 
-	// Priority domain matching
+	// Priority purpose matching
 	hasMatch := false
+	for idx, client := range s.clients {
+		if !client.dedicatedTo(purpose) {
+			continue
+		}
+		clientUsed[idx] = true
+		clients = append(clients, client)
+		clientNames = append(clientNames, client.Name())
+		hasMatch = true
+		if client.finalQuery {
+			logDecision(s.ctx, domain, domainRules, clientNames)
+			return clients
+		}
+	}
+
+	// Priority domain matching
 	if s.domainMatcher != nil {
 		matchSlice := s.domainMatcher.Match(strings.ToLower(domain))
 		sort.Slice(matchSlice, func(i, j int) bool {
@@ -339,6 +363,9 @@ func (s *DNS) sortClients(domain string) []*Client {
 		for _, match := range matchSlice {
 			info := s.matcherInfos[match]
 			client := s.clients[info.clientIdx]
+			if !client.servesPurpose(purpose) {
+				continue
+			}
 			domainRule := info.domainRule
 			domainRules = append(domainRules, fmt.Sprintf("%s(DNS idx:%d)", domainRule, info.clientIdx))
 			if clientUsed[info.clientIdx] {
@@ -358,7 +385,7 @@ func (s *DNS) sortClients(domain string) []*Client {
 	if !(s.disableFallback || s.disableFallbackIfMatch && hasMatch) {
 		// Default round-robin query
 		for idx, client := range s.clients {
-			if clientUsed[idx] || client.skipFallback {
+			if clientUsed[idx] || client.skipFallback || !client.servesPurpose(purpose) {
 				continue
 			}
 			clientUsed[idx] = true
@@ -375,8 +402,15 @@ func (s *DNS) sortClients(domain string) []*Client {
 
 	if len(clients) == 0 {
 		if len(s.clients) > 0 {
-			clients = append(clients, s.clients[0])
-			clientNames = append(clientNames, s.clients[0].Name())
+			first := s.clients[0]
+			for _, client := range s.clients {
+				if client.servesPurpose(purpose) {
+					first = client
+					break
+				}
+			}
+			clients = append(clients, first)
+			clientNames = append(clientNames, first.Name())
 			errors.LogWarning(s.ctx, "domain ", domain, " will use the first DNS: ", clientNames)
 		} else {
 			errors.LogError(s.ctx, "no DNS clients available for domain ", domain, " and no default clients configured")
@@ -384,6 +418,15 @@ func (s *DNS) sortClients(domain string) []*Client {
 	}
 
 	return clients
+}
+
+// logLookup records which name server answered a lookup and what it was for.
+func logLookup(ctx context.Context, purpose dns.Purpose, domain string, client *Client) {
+	if client.id != "" {
+		errors.LogInfo(ctx, "[", purpose.String(), "] ", domain, " via ", client.id, " (", client.Name(), ")")
+		return
+	}
+	errors.LogInfo(ctx, "[", purpose.String(), "] ", domain, " via ", client.Name())
 }
 
 func logDecision(ctx context.Context, domain string, domainRules []string, clientNames []string) {
@@ -424,7 +467,7 @@ func mergeQueryErrors(errs []error) error {
 
 func (s *DNS) serialQuery(ctx context.Context, domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
-	for _, client := range s.sortClients(domain) {
+	for _, client := range s.sortClients(domain, option.Purpose) {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
@@ -436,6 +479,7 @@ func (s *DNS) serialQuery(ctx context.Context, domain string, option dns.IPOptio
 		ips, ttl, err := client.QueryIP(ctx, domain, option)
 
 		if len(ips) > 0 {
+			logLookup(s.ctx, option.Purpose, domain, client)
 			return ips, ttl, nil
 		}
 		if ctx.Err() != nil {
@@ -453,7 +497,7 @@ func (s *DNS) serialQuery(ctx context.Context, domain string, option dns.IPOptio
 
 func (s *DNS) parallelQuery(ctx context.Context, domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
-	clients := s.sortClients(domain)
+	clients := s.sortClients(domain, option.Purpose)
 
 	queryCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -486,6 +530,7 @@ func (s *DNS) parallelQuery(ctx context.Context, domain string, option dns.IPOpt
 			for j := g.start; j <= g.end; j++ {
 				r := results[j]
 				if r != nil && r.err == nil && len(r.ips) > 0 {
+					logLookup(s.ctx, option.Purpose, domain, clients[j])
 					return r.ips, r.ttl, nil
 				}
 			}
