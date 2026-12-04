@@ -284,7 +284,7 @@ func MakeResolveLocal(d dns.Client, streamSettings *internet.MemoryStreamConfig)
 		if ip := net.ParseIP(host); ip != nil {
 			return ip, nil
 		}
-		ips, _, err := d.LookupIP(ctx, host, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
+		ips, _, err := d.LookupIP(ctx, host, dns.IPOption{IPv4Enable: true, IPv6Enable: true, Purpose: dns.PurposeOutbound})
 		if err != nil {
 			return nil, err
 		}
