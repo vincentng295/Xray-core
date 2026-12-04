@@ -140,7 +140,7 @@ func (c *Context) GetTargetIPs() []net.IP {
 	q.Lock()
 	defer q.Unlock()
 	if q.client != nil {
-		ips, _, err := q.client.LookupIP(c.ctx, c.TargetDomain, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
+		ips, _, err := q.client.LookupIP(c.ctx, c.TargetDomain, dns.IPOption{IPv4Enable: true, IPv6Enable: true, Purpose: dns.PurposeRouting})
 		q.client = nil
 		if err != nil {
 			q.ips = c.originalIPs()
