@@ -41,6 +41,42 @@ type Client struct {
 	ipOption      *dns.IPOption
 	checkSystem   bool
 	policyID      uint32
+	// purposes restricts the client to these kinds of lookup. Zero means all.
+	purposes dns.Purpose
+	// hasDomains is set when the server config carries its own domain rules.
+	hasDomains bool
+}
+
+// buildPurposes folds the configured purpose list into a bit mask. An empty
+// list yields zero, which stands for "every purpose".
+func buildPurposes(list []Purpose) (dns.Purpose, error) {
+	var mask dns.Purpose
+	for _, p := range list {
+		switch p {
+		case Purpose_ROUTING:
+			mask |= dns.PurposeRouting
+		case Purpose_OUTBOUND:
+			mask |= dns.PurposeOutbound
+		case Purpose_HIJACK:
+			mask |= dns.PurposeHijack
+		default:
+			return 0, errors.New("unknown purpose ", p)
+		}
+	}
+	return mask, nil
+}
+
+// servesPurpose reports whether the client may answer a lookup made for p.
+// Lookups that did not state a purpose are answered by every client.
+func (c *Client) servesPurpose(p dns.Purpose) bool {
+	return p == dns.PurposeAny || c.purposes == 0 || c.purposes&p != 0
+}
+
+// dedicatedTo reports whether the client was configured for p specifically and
+// has no domain rules narrowing it further. Such a client is selected by the
+// purpose alone, ahead of domain matching and regardless of skipFallback.
+func (c *Client) dedicatedTo(p dns.Purpose) bool {
+	return p != dns.PurposeAny && c.purposes&p != 0 && !c.hasDomains
 }
 
 func nameServerURL(dest net.Destination) (*url.URL, error) {
@@ -153,12 +189,35 @@ func NewClient(
 		}
 	}
 
-	// Establish unexpected IPs
-	var unexpectedMatcher geodata.IPMatcher
-	if len(ns.UnexpectedIp) > 0 {
-		unexpectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.UnexpectedIp)
+		purposes, err := buildPurposes(ns.Purpose)
 		if err != nil {
-			return nil, errors.New("failed to create unexpected ip matcher").Base(err)
+			return err
+		}
+		// A FakeIP is not a dialable address, so FakeDNS must never serve outbound lookups.
+		if _, isFake := server.(*FakeDNSServer); isFake && purposes&dns.PurposeOutbound != 0 {
+			return errors.New("fakedns cannot serve the outbound purpose")
+		}
+
+		_, isLocalDNS := server.(*LocalNameServer)
+		updateRules(isLocalDNS)
+
+		// Establish expected IPs
+		var expectedMatcher geodata.IPMatcher
+		if len(ns.ExpectedIp) > 0 {
+			expectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.ExpectedIp)
+			if err != nil {
+				return errors.New("failed to create expected ip matcher").Base(err)
+			}
+		}
+
+		// Establish unexpected IPs
+		var unexpectedMatcher geodata.IPMatcher
+		if len(ns.UnexpectedIp) > 0 {
+			unexpectedMatcher, err = geodata.IPReg.BuildIPMatcher(ns.UnexpectedIp)
+			if err != nil {
+				return errors.New("failed to create unexpected ip matcher").Base(err)
+			}
+		}
 		}
 	}
 
@@ -178,19 +237,23 @@ func NewClient(
 
 	checkSystem := ns.QueryStrategy == QueryStrategy_USE_SYS
 
-	client.server = server
-	client.skipFallback = ns.SkipFallback
-	client.expectedIPs = expectedMatcher
-	client.unexpectedIPs = unexpectedMatcher
-	client.actPrior = ns.ActPrior
-	client.actUnprior = ns.ActUnprior
-	client.tag = tag
-	client.timeoutMs = timeoutMs
-	client.finalQuery = ns.FinalQuery
-	client.ipOption = &ipOption
-	client.checkSystem = checkSystem
-	client.policyID = ns.PolicyID
-	return client, nil
+		client.server = server
+		client.skipFallback = ns.SkipFallback
+		client.expectedIPs = expectedMatcher
+		client.unexpectedIPs = unexpectedMatcher
+		client.actPrior = ns.ActPrior
+		client.actUnprior = ns.ActUnprior
+		client.tag = tag
+		client.timeoutMs = timeoutMs
+		client.finalQuery = ns.FinalQuery
+		client.ipOption = &ipOption
+		client.checkSystem = checkSystem
+		client.policyID = ns.PolicyID
+		client.purposes = purposes
+		client.hasDomains = len(ns.Domain) > 0
+		return nil
+	})
+	return client, err
 }
 
 // Name returns the server name the client manages.
