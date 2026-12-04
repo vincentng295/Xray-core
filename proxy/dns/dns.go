@@ -324,12 +324,14 @@ func (h *Handler) handleIPQuery(ctx context.Context, id uint16, qType dnsmessage
 			IPv4Enable: true,
 			IPv6Enable: false,
 			FakeEnable: true,
+			Purpose:    dns.PurposeHijack,
 		})
 	case dnsmessage.TypeAAAA:
 		ips, ttl, err = h.client.LookupIP(ctx, domain, dns.IPOption{
 			IPv4Enable: false,
 			IPv6Enable: true,
 			FakeEnable: true,
+			Purpose:    dns.PurposeHijack,
 		})
 	}
 
