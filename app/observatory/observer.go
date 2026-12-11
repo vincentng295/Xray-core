@@ -2,6 +2,7 @@ package observatory
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -159,25 +160,49 @@ func (o *Observer) probe(outbound string) ProbeResult {
 		Jar:     nil,
 		Timeout: time.Second * 5,
 	}
+
+	// Like v2rayNG's measureInstDelay (AndroidLibXrayLite): send the probe twice on one
+	// keep-alive connection and keep the fastest. The second request reuses the dialed
+	// connection, so the TCP / proxy / TLS handshakes are not counted in the delay.
+	defer httpTransport.CloseIdleConnections()
 	probeURL := "https://www.google.com/generate_204"
 	if o.config.ProbeUrl != "" {
 		probeURL = o.config.ProbeUrl
 	}
 	trackedCtx := session.TrackedConnectionError(probeCtx, errorCollectorForRequest)
-	startTime := time.Now()
-	req, err := http.NewRequestWithContext(trackedCtx, http.MethodGet, probeURL, nil)
-	if err == nil {
-		utils.TryDefaultHeadersWith(req.Header, "nav")
-		var response *http.Response
-		response, err = httpClient.Do(req)
-		if err != nil {
-			err = errors.New("outbound failed to relay connection").Base(err)
-		} else if response.Body != nil {
-			response.Body.Close()
+	const attempts = 2
+	var GETTime time.Duration = -1
+	var err error
+	for i := 0; i < attempts; i++ {
+		var d time.Duration
+		e := task.Run(o.ctx, func() error {
+			req, requestErr := http.NewRequestWithContext(trackedCtx, http.MethodGet, probeURL, nil)
+			if requestErr != nil {
+				return requestErr
+			}
+			utils.TryDefaultHeadersWith(req.Header, "nav")
+			startTime := time.Now()
+			response, requestErr := httpClient.Do(req)
+			if requestErr != nil {
+				return errors.New("outbound failed to relay connection").Base(requestErr)
+			}
+			if response.Body != nil {
+				// drain so the connection goes back to the pool for the next attempt
+				io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+				response.Body.Close()
+			}
+			d = time.Since(startTime)
+			return nil
+		})
+		if e != nil {
+			err = e
+			continue
+		}
+		if GETTime < 0 || d < GETTime {
+			GETTime = d
 		}
 	}
-	GETTime := time.Since(startTime)
-	if err != nil {
+	if GETTime < 0 {
 		errorMessage := "the outbound " + outbound + " is dead: GET request failed:" + err.Error() + "with outbound handler report underlying connection failed"
 		errors.LogInfoInner(o.ctx, errorCollectorForRequest.UnderlyingError(), errorMessage)
 		return ProbeResult{Alive: false, LastErrorReason: errorMessage}
