@@ -101,6 +101,11 @@ func NewServer(dest net.Destination, dispatcher routing.Dispatcher, fakeDNS dns.
 
 // newServer creates a name server for the destination.
 func newServer(dest net.Destination, u *url.URL, dispatcher routing.Dispatcher, fakeDNS dns.FakeDNSEngine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+	if address := dest.Address; address.Family().IsDomain() {
+		if (dest.Network == net.Network_Unknown || dest.Network == net.Network_UDP) && isLocalDNSName(address.Domain()) && hasSystemDNSFD() {
+			return NewSystemDNSNameServer(dest.Port, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP), nil
+		}
+	}
 	if u != nil {
 		switch {
 		case isLocalNameServerURL(u):
