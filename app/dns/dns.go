@@ -312,6 +312,19 @@ func (s *DNS) LookupIP(ctx context.Context, domain string, option dns.IPOption) 
 		return ips, 10, nil // Hosts ttl is 10
 	}
 
+	if isLocalDNSName(domain) && hasSystemDNSFD() {
+		rawIPs, err := fetchSystemDNSIPs(s.ctx)
+		if err != nil {
+			return nil, 0, errors.New("returning nil for domain ", domain).Base(err)
+		}
+		ips := filterSystemDNSIPs(rawIPs, option)
+		if len(ips) == 0 {
+			return nil, 0, dns.ErrEmptyResponse
+		}
+		errors.LogInfo(s.ctx, "returning ", len(ips), " system DNS IP(s) for domain ", domain, " -> ", ips)
+		return ips, 10, nil
+	}
+
 	// Name servers lookup
 	if s.script != nil {
 		return s.script.query(ctx, domain, option)

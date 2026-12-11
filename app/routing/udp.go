@@ -68,6 +68,17 @@ func (v *UDPDispatcher) Close() error {
 	return nil
 }
 
+// Reset closes any active UDP connection without permanently closing the dispatcher,
+// so subsequent packets open a fresh socket on the current network.
+func (v *UDPDispatcher) Reset() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.conn != nil {
+		v.conn.Close()
+		v.conn = nil
+	}
+}
+
 func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udpConnEntry, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
