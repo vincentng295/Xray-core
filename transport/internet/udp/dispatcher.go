@@ -68,6 +68,17 @@ func (v *Dispatcher) RemoveRay() {
 	}
 }
 
+// Reset closes any active UDP connection without permanently closing the dispatcher,
+// so subsequent packets open a fresh socket on the current network.
+func (v *Dispatcher) Reset() {
+	v.Lock()
+	defer v.Unlock()
+	if v.conn != nil {
+		v.conn.Close()
+		v.conn = nil
+	}
+}
+
 func (v *Dispatcher) getInboundRay(ctx context.Context, dest net.Destination) (*connEntry, error) {
 	v.Lock()
 	defer v.Unlock()

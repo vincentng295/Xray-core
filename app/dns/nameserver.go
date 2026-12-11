@@ -83,6 +83,9 @@ func (c *Client) dedicatedTo(p dns.Purpose) bool {
 // NewServer creates a name server object according to the network destination url.
 func NewServer(ctx context.Context, dest net.Destination, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
 	if address := dest.Address; address.Family().IsDomain() {
+		if (dest.Network == net.Network_Unknown || dest.Network == net.Network_UDP) && isLocalDNSName(address.Domain()) && hasSystemDNSFD() {
+			return NewSystemDNSNameServer(dest.Port, dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP), nil
+		}
 		u, err := url.Parse(address.Domain())
 		if err != nil {
 			return nil, err
