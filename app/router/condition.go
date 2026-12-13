@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	routing_session "github.com/xtls/xray-core/app/router/session"
@@ -339,6 +340,11 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
 }
 
 func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+	// The inbound already knows the owner: the socket tables would only show the bridge's.
+	if uid, ok := reportedOwnerOf(ctx); ok {
+		return slices.Contains(m.ProcessNames, strconv.FormatUint(uint64(uid), 10))
+	}
+
 	if len(ctx.GetSourceIPs()) == 0 {
 		return false
 	}
@@ -392,6 +398,19 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
 		}
 	}
 	return false
+}
+
+// reportedOwnerOf returns the owner UID the inbound attached to the connection, if any. Forwarded
+// traffic carries ^uint32(0), which no rule names.
+func reportedOwnerOf(ctx routing.Context) (uint32, bool) {
+	if rc, ok := ctx.(*ResolvableContext); ok {
+		ctx = rc.Context
+	}
+	sc, ok := ctx.(*routing_session.Context)
+	if !ok || sc.Inbound == nil || !sc.Inbound.HasOwnerUID {
+		return 0, false
+	}
+	return sc.Inbound.OwnerUID, true
 }
 
 // LocalOSMatcher matches the operating system Xray itself is running on. That never
