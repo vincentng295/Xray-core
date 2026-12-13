@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/common/net"
 	feature_dns "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/common/net"
 )
 
 func TestParseSystemDNSList(t *testing.T) {
@@ -98,4 +98,3 @@ func TestFilterSystemDNSIPs(t *testing.T) {
 	}
 	_ = net.IPv4len
 }
-
