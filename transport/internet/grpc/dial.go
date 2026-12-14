@@ -98,6 +98,15 @@ func (d *dialer) dialTLS(ctx context.Context, _, addr string, _ *gotls.Config) (
 	}
 	if d.tlsConfig != nil {
 		gotlsConfig := d.tlsConfig.GetTLSConfig(tls.WithDestination(dest))
+		if gotlsConfig.ServerName == "" && dest.Address.Family().IsDomain() {
+			gotlsConfig.ServerName = dest.Address.Domain()
+		}
+		if spoofConn, err := tls.WrapWithSpoof(conn, d.tlsConfig.Spoof, d.tlsConfig.SpoofMethod, d.tlsConfig.SpoofCount, gotlsConfig.ServerName); err != nil {
+			conn.Close()
+			return nil, err
+		} else {
+			conn = spoofConn
+		}
 		if fingerprint := tls.GetFingerprint(d.tlsConfig.Fingerprint); fingerprint != nil {
 			conn = tls.UClient(conn, gotlsConfig, fingerprint)
 		} else {

@@ -103,6 +103,13 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		return nil, errors.New("failed to dial to dest").Base(err)
 	}
 	if tConfig != nil {
+		// Wrap with TLS spoofing if configured
+		if spoofConn, err := tls.WrapWithSpoof(conn, tConfig.Spoof, tConfig.SpoofMethod, tConfig.SpoofCount, tlsConfig.ServerName); err != nil {
+			conn.Close()
+			return nil, err
+		} else {
+			conn = spoofConn
+		}
 		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
 			conn = tls.UClient(conn, tlsConfig, fingerprint)
 			if err := conn.(*tls.UConn).WebsocketHandshakeContext(ctx); err != nil {
