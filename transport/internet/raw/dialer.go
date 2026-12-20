@@ -64,7 +64,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 			}
 		}
 		if fingerprint := tls.GetFingerprint(config.Fingerprint); fingerprint != nil {
-			if spoofConn, err := tls.WrapWithSpoof(conn, config.Spoof, config.SpoofMethod, config.SpoofCount, tlsConfig.ServerName); err != nil {
+			if spoofConn, err := tls.WrapWithSpoof(conn, config.Spoof, config.SpoofMethod, config.SpoofCount, config.SpoofTtl, tlsConfig.ServerName); err != nil {
 				return nil, err
 			} else {
 				conn = spoofConn
@@ -76,7 +76,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				err = conn.(*tls.UConn).HandshakeContext(ctx)
 			}
 		} else {
-			if spoofConn, err := tls.WrapWithSpoof(conn, config.Spoof, config.SpoofMethod, config.SpoofCount, tlsConfig.ServerName); err != nil {
+			if spoofConn, err := tls.WrapWithSpoof(conn, config.Spoof, config.SpoofMethod, config.SpoofCount, config.SpoofTtl, tlsConfig.ServerName); err != nil {
 				return nil, err
 			} else {
 				conn = spoofConn

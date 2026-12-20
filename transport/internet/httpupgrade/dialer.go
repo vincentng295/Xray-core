@@ -70,7 +70,7 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
 	tConfig := tls.ConfigFromStreamSettings(streamSettings)
 	if tConfig != nil {
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
-		if spoofConn, err := tls.WrapWithSpoof(pconn, tConfig.Spoof, tConfig.SpoofMethod, tConfig.SpoofCount, tlsConfig.ServerName); err != nil {
+		if spoofConn, err := tls.WrapWithSpoof(pconn, tConfig.Spoof, tConfig.SpoofMethod, tConfig.SpoofCount, tConfig.SpoofTtl, tlsConfig.ServerName); err != nil {
 			pconn.Close()
 			return nil, err
 		} else {
