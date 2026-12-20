@@ -4,7 +4,6 @@ import (
 	"context"
 	stdnet "net"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -30,15 +29,8 @@ func (l *rawpacketListener) Addr() stdnet.Addr {
 	return l.addr
 }
 
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(ProtocolName, func() interface{} {
-		return new(Config)
-	}))
-	common.Must(internet.RegisterTransportDialer(ProtocolName, Dial))
-	common.Must(internet.RegisterTransportListener(ProtocolName, listenRawpacket))
-}
-
-func listenRawpacket(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
+// Listen starts the rawpacket listener.
+func Listen(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
 	config := settings.ProtocolSettings.(*Config)
 	if config.Mode == "remote" {
 		cfg, err := config.buildRelayConfig()
@@ -66,9 +58,14 @@ func listenRawpacket(ctx context.Context, address net.Address, port net.Port, se
 func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
 	config := streamSettings.ProtocolSettings.(*Config)
 
-	conn, err := config.WrapConnClient(nil)
+	conn, err := config.WrapConnClient(ctx, nil, &dest, nil)
 	if err != nil {
 		return nil, err
 	}
 	return stat.Connection(conn), nil
+}
+
+// NewConfig returns an empty rawpacket transport configuration.
+func NewConfig() interface{} {
+	return new(Config)
 }
