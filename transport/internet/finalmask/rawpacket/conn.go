@@ -1,15 +1,19 @@
 package rawpacket
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
+
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (c *Config) TCP() {}
 
-func (c *Config) WrapConnClient(raw net.Conn) (net.Conn, error) {
+func (c *Config) WrapConnClient(_ context.Context, raw xnet.Conn, _ *xnet.Destination, _ *internet.MaskDialer) (xnet.Conn, error) {
 	if !PlatformSupported {
 		return nil, fmt.Errorf("rawpacket is not supported on this platform")
 	}
@@ -29,7 +33,7 @@ func (c *Config) WrapConnClient(raw net.Conn) (net.Conn, error) {
 	}
 }
 
-func (c *Config) WrapConnServer(raw net.Conn) (net.Conn, error) {
+func (c *Config) WrapConnServer(_ context.Context, raw xnet.Conn) (xnet.Conn, error) {
 	// The relay is owned and started by the listener (listenRawpacket);
 	// starting it here too would run two relays over the same port.
 	return raw, nil
