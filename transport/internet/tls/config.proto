@@ -94,10 +94,15 @@ message Config {
   string spoof = 24;
 
   // How the spoofed ClientHello is corrupted to evade DPI: "wrong-sequence"
-  // (default), "wrong-checksum", "wrong-ack", "wrong-md5" or
-  // "wrong-timestamp".
+  // (default), "wrong-checksum", "wrong-ack", "wrong-md5", "wrong-timestamp"
+  // or "low-ttl" (valid packet whose TTL expires before the server).
   string spoof_method = 25;
 
   // Number of times to inject the fake ClientHello (0 or 1 = single-shot).
   int32 spoof_count = 26;
+
+  // IP TTL of the fake ClientHello for spoof_method "low-ttl" (default 3).
+  // Must be lower than the hop count to the server but high enough to reach
+  // the DPI box. Rejected for other methods.
+  int32 spoof_ttl = 27;
 }

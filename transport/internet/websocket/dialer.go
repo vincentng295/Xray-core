@@ -104,7 +104,7 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 	}
 	if tConfig != nil {
 		// Wrap with TLS spoofing if configured
-		if spoofConn, err := tls.WrapWithSpoof(conn, tConfig.Spoof, tConfig.SpoofMethod, tConfig.SpoofCount, tlsConfig.ServerName); err != nil {
+		if spoofConn, err := tls.WrapWithSpoof(conn, tConfig.Spoof, tConfig.SpoofMethod, tConfig.SpoofCount, tConfig.SpoofTtl, tlsConfig.ServerName); err != nil {
 			conn.Close()
 			return nil, err
 		} else {

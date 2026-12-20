@@ -101,7 +101,7 @@ func (d *dialer) dialTLS(ctx context.Context, _, addr string, _ *gotls.Config) (
 		if gotlsConfig.ServerName == "" && dest.Address.Family().IsDomain() {
 			gotlsConfig.ServerName = dest.Address.Domain()
 		}
-		if spoofConn, err := tls.WrapWithSpoof(conn, d.tlsConfig.Spoof, d.tlsConfig.SpoofMethod, d.tlsConfig.SpoofCount, gotlsConfig.ServerName); err != nil {
+		if spoofConn, err := tls.WrapWithSpoof(conn, d.tlsConfig.Spoof, d.tlsConfig.SpoofMethod, d.tlsConfig.SpoofCount, d.tlsConfig.SpoofTtl, gotlsConfig.ServerName); err != nil {
 			conn.Close()
 			return nil, err
 		} else {

@@ -320,6 +320,7 @@ type TLSConfig struct {
 	Spoof                   string           `json:"spoof"`
 	SpoofMethod             string           `json:"spoofMethod"`
 	SpoofCount              int32            `json:"spoofCount"`
+	SpoofTTL                int32            `json:"spoofTTL"`
 }
 
 // Build implements Buildable.
@@ -411,6 +412,7 @@ func (c *TLSConfig) Build() (proto.Message, error) {
 	config.Spoof = c.Spoof
 	config.SpoofMethod = c.SpoofMethod
 	config.SpoofCount = c.SpoofCount
+	config.SpoofTtl = c.SpoofTTL
 
 	return config, nil
 }

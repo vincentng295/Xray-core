@@ -211,11 +211,15 @@ type Config struct {
 	// the real TLS handshake (sing-box style TLS spoofing).
 	Spoof string `protobuf:"bytes,24,opt,name=spoof,proto3" json:"spoof,omitempty"`
 	// How the spoofed ClientHello is corrupted to evade DPI: "wrong-sequence"
-	// (default), "wrong-checksum", "wrong-ack", "wrong-md5" or
-	// "wrong-timestamp".
+	// (default), "wrong-checksum", "wrong-ack", "wrong-md5", "wrong-timestamp"
+	// or "low-ttl" (valid packet whose TTL expires before the server).
 	SpoofMethod string `protobuf:"bytes,25,opt,name=spoof_method,json=spoofMethod,proto3" json:"spoof_method,omitempty"`
 	// Number of times to inject the fake ClientHello (0 or 1 = single-shot).
-	SpoofCount    int32 `protobuf:"varint,26,opt,name=spoof_count,json=spoofCount,proto3" json:"spoof_count,omitempty"`
+	SpoofCount int32 `protobuf:"varint,26,opt,name=spoof_count,json=spoofCount,proto3" json:"spoof_count,omitempty"`
+	// IP TTL of the fake ClientHello for spoof_method "low-ttl" (default 3).
+	// Must be lower than the hop count to the server but high enough to reach
+	// the DPI box. Rejected for other methods.
+	SpoofTtl      int32 `protobuf:"varint,27,opt,name=spoof_ttl,json=spoofTtl,proto3" json:"spoof_ttl,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -397,6 +401,13 @@ func (x *Config) GetSpoofCount() int32 {
 	return 0
 }
 
+func (x *Config) GetSpoofTtl() int32 {
+	if x != nil {
+		return x.SpoofTtl
+	}
+	return 0
+}
+
 var File_transport_internet_tls_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_tls_config_proto_rawDesc = "" +
@@ -415,7 +426,7 @@ const file_transport_internet_tls_config_proto_rawDesc = "" +
 	"\x05Usage\x12\x10\n" +
 	"\fENCIPHERMENT\x10\x00\x12\x14\n" +
 	"\x10AUTHORITY_VERIFY\x10\x01\x12\x13\n" +
-	"\x0fAUTHORITY_ISSUE\x10\x02\"\xa4\a\n" +
+	"\x0fAUTHORITY_ISSUE\x10\x02\"\xc1\a\n" +
 	"\x06Config\x12J\n" +
 	"\vcertificate\x18\x02 \x03(\v2(.xray.transport.internet.tls.CertificateR\vcertificate\x12\x1f\n" +
 	"\vserver_name\x18\x03 \x01(\tR\n" +
@@ -441,7 +452,8 @@ const file_transport_internet_tls_config_proto_rawDesc = "" +
 	"\x05spoof\x18\x18 \x01(\tR\x05spoof\x12!\n" +
 	"\fspoof_method\x18\x19 \x01(\tR\vspoofMethod\x12\x1f\n" +
 	"\vspoof_count\x18\x1a \x01(\x05R\n" +
-	"spoofCountBs\n" +
+	"spoofCount\x12\x1b\n" +
+	"\tspoof_ttl\x18\x1b \x01(\x05R\bspoofTtlBs\n" +
 	"\x1fcom.xray.transport.internet.tlsP\x01Z0github.com/xtls/xray-core/transport/internet/tls\xaa\x02\x1bXray.Transport.Internet.Tlsb\x06proto3"
 
 var (

@@ -37,7 +37,10 @@ type windowsSpoofer struct {
 	runErr    atomic.Pointer[error]
 }
 
-func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig, ttl uint8) (rawSpoofer, error) {
+	if method == MethodLowTTL {
+		return nil, errors.New("tls_spoof: low-ttl is not supported on Windows")
+	}
 	_, src, dst, err := tcpEndpoints(conn)
 	if err != nil {
 		return nil, err
