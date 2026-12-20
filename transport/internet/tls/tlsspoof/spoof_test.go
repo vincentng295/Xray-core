@@ -262,3 +262,56 @@ func TestMethodString(t *testing.T) {
 		t.Fatalf("unexpected method string: %s", MethodWrongChecksum.String())
 	}
 }
+
+func fakeClientHelloRecord() []byte {
+	// record header (handshake, TLS 1.0, len) + handshake type 0x01 (ClientHello)
+	return []byte{0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00}
+}
+
+func TestRespoofOnNewClientHello(t *testing.T) {
+	first := &fakeSpoofer{}
+	c, buf := newTestConn(t, first, confirmConfig{})
+	var fresh []*fakeSpoofer
+	c.respoof = func() (rawSpoofer, error) {
+		f := &fakeSpoofer{}
+		fresh = append(fresh, f)
+		return f, nil
+	}
+
+	hello := fakeClientHelloRecord()
+	if _, err := c.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	if first.injected != 1 || !first.closed {
+		t.Fatalf("first handshake not spoofed once: %+v", first)
+	}
+	// non-handshake data must pass through without spoofing
+	if _, err := c.Write([]byte("app-data")); err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 0 {
+		t.Fatalf("non-ClientHello write must not re-arm, got %d spoofers", len(fresh))
+	}
+	// a second ClientHello (e.g. HelloRetryRequest) is spoofed again
+	if _, err := c.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 1 || fresh[0].injected != 1 || !fresh[0].closed {
+		t.Fatalf("second handshake not spoofed: %+v", fresh)
+	}
+	if want := len(hello)*2 + len("app-data"); buf.Len() != want {
+		t.Fatalf("real data lost: got %d bytes, want %d", buf.Len(), want)
+	}
+}
+
+func TestRespoofErrorPropagates(t *testing.T) {
+	c, _ := newTestConn(t, &fakeSpoofer{}, confirmConfig{})
+	c.respoof = func() (rawSpoofer, error) { return nil, errors.New("no raw socket") }
+	hello := fakeClientHelloRecord()
+	if _, err := c.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write(hello); err == nil {
+		t.Fatal("expected re-arm error on second ClientHello")
+	}
+}
