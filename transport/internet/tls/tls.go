@@ -84,7 +84,8 @@ func Client(c net.Conn, config *tls.Config) net.Conn {
 // before the real TLS handshake, causing DPI middleboxes to see the
 // forged SNI while the actual connection proceeds normally.
 // spoofCount controls how many Write() calls trigger injection (0 = single-shot).
-func WrapWithSpoof(c net.Conn, spoofSNI string, spoofMethodStr string, spoofCount int32, serverName string) (net.Conn, error) {
+// spoofTTL is the IP TTL of the fake packet for the "low-ttl" method (0 = default).
+func WrapWithSpoof(c net.Conn, spoofSNI string, spoofMethodStr string, spoofCount int32, spoofTTL int32, serverName string) (net.Conn, error) {
 	spoofSNI, method, err := tlsspoof.ParseOptions(spoofSNI, spoofMethodStr)
 	if err != nil {
 		return nil, errors.New("tls_spoof: invalid options").Base(err)
@@ -101,7 +102,11 @@ func WrapWithSpoof(c net.Conn, spoofSNI string, spoofMethodStr string, spoofCoun
 	if strings.EqualFold(spoofSNI, serverName) {
 		return nil, errors.New("tls_spoof: spoof must differ from server_name")
 	}
-	wrapped, err := tlsspoof.NewConn(c, method, spoofSNI, int(spoofCount))
+	ttl, err := tlsspoof.ParseTTL(method, spoofTTL)
+	if err != nil {
+		return nil, errors.New("tls_spoof: invalid options").Base(err)
+	}
+	wrapped, err := tlsspoof.NewConn(c, method, spoofSNI, int(spoofCount), ttl)
 	if err != nil {
 		return nil, errors.New("tls_spoof: failed to create spoof conn").Base(err)
 	}

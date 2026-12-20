@@ -161,7 +161,7 @@ func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc
 					if config.ServerName == "" && address.Family().IsDomain() {
 						config.ServerName = address.Domain()
 					}
-					if spoofConn, err := tls.WrapWithSpoof(c, tlsConfig.Spoof, tlsConfig.SpoofMethod, tlsConfig.SpoofCount, config.ServerName); err != nil {
+					if spoofConn, err := tls.WrapWithSpoof(c, tlsConfig.Spoof, tlsConfig.SpoofMethod, tlsConfig.SpoofCount, tlsConfig.SpoofTtl, config.ServerName); err != nil {
 						c.Close()
 						return nil, err
 					} else {

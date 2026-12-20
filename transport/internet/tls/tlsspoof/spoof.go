@@ -17,6 +17,11 @@ const (
 	MethodWrongAcknowledgment
 	MethodWrongMD5Sig
 	MethodWrongTimestamp
+	// MethodLowTTL sends a fully valid ClientHello (correct seq/ack/checksum)
+	// whose IP TTL is too small to reach the server. A middlebox closer than
+	// that many hops still sees the fake SNI. Needs the TTL to be below the hop
+	// count to the server, otherwise the server accepts the fake as real data.
+	MethodLowTTL
 )
 
 const (
@@ -25,7 +30,11 @@ const (
 	MethodNameWrongAcknowledgment = "wrong-ack"
 	MethodNameWrongMD5Sig         = "wrong-md5"
 	MethodNameWrongTimestamp      = "wrong-timestamp"
+	MethodNameLowTTL              = "low-ttl"
 )
+
+// DefaultLowTTL is the TTL used by low-ttl when none is configured.
+const DefaultLowTTL uint8 = 3
 
 func ParseOptions(spoof, method string) (string, Method, error) {
 	if spoof == "" {
@@ -59,9 +68,39 @@ func ParseMethod(s string) (Method, error) {
 		return MethodWrongMD5Sig, nil
 	case MethodNameWrongTimestamp:
 		return MethodWrongTimestamp, nil
+	case MethodNameLowTTL:
+		return MethodLowTTL, nil
 	default:
 		return 0, fmt.Errorf("tls_spoof: unknown method: %s", s)
 	}
+}
+
+// ParseTTL validates the configured spoof TTL for method. 0 means "not set":
+// low-ttl then uses DefaultLowTTL. Other methods ignore the TTL but reject a
+// value that was set, so a misplaced spoofTTL is not silently dropped.
+func ParseTTL(method Method, ttl int32) (uint8, error) {
+	if ttl < 0 || ttl > 255 {
+		return 0, fmt.Errorf("tls_spoof: spoofTTL must be between 1 and 255, got %d", ttl)
+	}
+	if method != MethodLowTTL {
+		if ttl != 0 {
+			return 0, errors.New("tls_spoof: spoofTTL is only used by the low-ttl method")
+		}
+		return 0, nil
+	}
+	if ttl == 0 {
+		return DefaultLowTTL, nil
+	}
+	return uint8(ttl), nil
+}
+
+// fakeTTL returns the TTL to put on the fake packet: the configured one for
+// low-ttl, otherwise inherited is returned unchanged (0 => default TTL).
+func fakeTTL(method Method, configured, inherited uint8) uint8 {
+	if method == MethodLowTTL {
+		return configured
+	}
+	return inherited
 }
 
 func (m Method) String() string {
@@ -76,6 +115,8 @@ func (m Method) String() string {
 		return MethodNameWrongMD5Sig
 	case MethodWrongTimestamp:
 		return MethodNameWrongTimestamp
+	case MethodLowTTL:
+		return MethodNameLowTTL
 	default:
 		return "unknown"
 	}
@@ -135,9 +176,10 @@ type Conn struct {
 
 // NewConn wraps a connection with TLS spoofing. maxInjections controls how
 // many Write() calls will trigger a fake ClientHello injection (0 or 1 = single-shot).
-func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int) (*Conn, error) {
+// ttl is only used by MethodLowTTL (see ParseTTL).
+func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, ttl uint8) (*Conn, error) {
 	confirm := defaultConfirmConfig(method)
-	spoofer, err := newRawSpoofer(conn, method, confirm)
+	spoofer, err := newRawSpoofer(conn, method, confirm, ttl)
 	if err != nil {
 		return nil, wrapPermissionError(err)
 	}
@@ -147,7 +189,7 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int) (*
 		return nil, err
 	}
 	result.respoof = func() (rawSpoofer, error) {
-		fresh, err := newRawSpoofer(conn, method, confirm)
+		fresh, err := newRawSpoofer(conn, method, confirm, ttl)
 		if err != nil {
 			return nil, wrapPermissionError(err)
 		}
