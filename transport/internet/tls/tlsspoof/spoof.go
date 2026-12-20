@@ -124,6 +124,13 @@ type Conn struct {
 	injectionCount int
 	maxInjections  int // how many times to inject; default 1
 	confirm        confirmConfig
+
+	// fakeSNI and respoof let the Conn spoof again when a new TLS handshake
+	// (another ClientHello) is written after the injection budget is spent,
+	// e.g. a HelloRetryRequest retry on the same TCP connection. respoof builds
+	// a fresh raw spoofer so it reads the current sequence numbers. nil disables it.
+	fakeSNI string
+	respoof func() (rawSpoofer, error)
 }
 
 // NewConn wraps a connection with TLS spoofing. maxInjections controls how
@@ -138,6 +145,13 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int) (*
 	if err != nil {
 		spoofer.Close()
 		return nil, err
+	}
+	result.respoof = func() (rawSpoofer, error) {
+		fresh, err := newRawSpoofer(conn, method, confirm)
+		if err != nil {
+			return nil, wrapPermissionError(err)
+		}
+		return fresh, nil
 	}
 	return result, nil
 }
@@ -165,12 +179,42 @@ func newConn(conn net.Conn, spoofer rawSpoofer, fakeSNI string, maxInjections in
 		fakeHello:     fakeHello,
 		maxInjections: maxInjections,
 		confirm:       confirm,
+		fakeSNI:       fakeSNI,
 	}, nil
+}
+
+// isClientHelloRecord reports whether b starts with a TLS handshake record
+// carrying a ClientHello (record type 0x16, handshake type 0x01).
+func isClientHelloRecord(b []byte) bool {
+	return len(b) >= 6 && b[0] == 0x16 && b[5] == 0x01
+}
+
+// rearm prepares the Conn to spoof a new handshake: it opens a fresh raw
+// spoofer (current sequence numbers), builds a fresh fake ClientHello and
+// resets the injection budget. On failure the Conn is left untouched.
+func (c *Conn) rearm() error {
+	spoofer, err := c.respoof()
+	if err != nil {
+		return err
+	}
+	if hello, err := buildFakeClientHello(c.fakeSNI); err == nil {
+		c.fakeHello = hello
+	}
+	c.spoofer.Close()
+	c.spoofer = spoofer
+	c.injectionCount = 0
+	return nil
 }
 
 func (c *Conn) Write(b []byte) (n int, err error) {
 	if c.injectionCount >= c.maxInjections {
-		return c.Conn.Write(b)
+		if c.respoof == nil || !isClientHelloRecord(b) {
+			return c.Conn.Write(b)
+		}
+		// A new handshake started on this connection: spoof it again.
+		if err := c.rearm(); err != nil {
+			return 0, func(err error, m string) error { return err }(err, "tls_spoof: re-arm for new handshake")
+		}
 	}
 	err = c.spoofer.Inject(c.fakeHello)
 	if err != nil {
