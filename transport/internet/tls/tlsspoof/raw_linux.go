@@ -32,7 +32,7 @@ type linuxSpoofer struct {
 	ttl         uint8
 }
 
-func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig, ttl uint8) (rawSpoofer, error) {
 	tcpConn, src, dst, err := tcpEndpoints(conn)
 	if err != nil {
 		return nil, err
@@ -54,6 +54,7 @@ func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoo
 		unix.Close(fd)
 		return nil, err
 	}
+	spoofer.ttl = fakeTTL(method, ttl, spoofer.ttl)
 	return spoofer, nil
 }
 

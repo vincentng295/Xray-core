@@ -164,7 +164,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		}
 
 		if gotlsConfig != nil {
-			if spoofConn, err := tls.WrapWithSpoof(conn, tlsConfig.Spoof, tlsConfig.SpoofMethod, tlsConfig.SpoofCount, gotlsConfig.ServerName); err != nil {
+			if spoofConn, err := tls.WrapWithSpoof(conn, tlsConfig.Spoof, tlsConfig.SpoofMethod, tlsConfig.SpoofCount, tlsConfig.SpoofTtl, gotlsConfig.ServerName); err != nil {
 				conn.Close()
 				return nil, err
 			} else {

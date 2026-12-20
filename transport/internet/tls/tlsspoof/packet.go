@@ -117,6 +117,8 @@ func resolveSpoofPacketInfo(method Method, sendNext, receiveNext, timestamp uint
 		packetInfo.options = buildMD5SignatureOptions()
 	case MethodWrongTimestamp:
 		packetInfo.options = buildWrongTimestampOptions(timestamp, tcpOptions)
+	case MethodLowTTL:
+		// packet is valid; only the IP TTL (set by the caller) differs
 	default:
 		return packetInfo, fmt.Errorf("tls_spoof: unknown method %v", method)
 	}

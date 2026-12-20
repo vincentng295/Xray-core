@@ -70,7 +70,7 @@ type darwinSpoofer struct {
 	ttl         uint8
 }
 
-func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoofer, error) {
+func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig, ttl uint8) (rawSpoofer, error) {
 	if method == MethodWrongTimestamp {
 		return nil, errors.New("tls_spoof: wrong-timestamp is not supported on macOS")
 	}
@@ -96,7 +96,7 @@ func newRawSpoofer(conn net.Conn, method Method, confirm confirmConfig) (rawSpoo
 		rawSockAddr: sockaddr,
 		sendNext:    sendNext,
 		receiveNext: receiveNext,
-		ttl:         readSocketTTL(tcpConn, src.Addr().Is4()),
+		ttl:         fakeTTL(method, ttl, readSocketTTL(tcpConn, src.Addr().Is4())),
 	}, nil
 }
 
