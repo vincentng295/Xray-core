@@ -85,6 +85,7 @@ func (fkdns *Holder) initialize(ipPoolCidr string, lruSize int) error {
 	}
 	fkdns.domainToIP = cache.NewLru(lruSize)
 	fkdns.ipRange = ipRange
+	fkdns.restore(lruSize)
 	return nil
 }
 
@@ -118,6 +119,7 @@ func (fkdns *Holder) GetFakeIPForDomain(domain string) []net.Address {
 		}
 	}
 	fkdns.domainToIP.Put(domain, ip)
+	mapStore.append(fkdns.ipRange.String(), domain, ip.String())
 	return []net.Address{ip}
 }
 
