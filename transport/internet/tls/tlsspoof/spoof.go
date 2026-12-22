@@ -191,7 +191,10 @@ type Conn struct {
 // ttl is only used by MethodLowTTL (see ParseTTL).
 func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, ttl uint8) (*Conn, error) {
 	confirm := defaultConfirmConfig(method)
-	spoofer, err := newRawSpoofer(conn, method, confirm, ttl)
+	// The fake goes out on a raw socket, so masks never touch it. Real data
+	// keeps going through conn, so a finalmask fragment still splits it.
+	sock := socketOf(conn)
+	spoofer, err := newRawSpoofer(sock, method, confirm, ttl)
 	if err != nil {
 		return nil, wrapPermissionError(err)
 	}
@@ -201,13 +204,24 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, tt
 		return nil, err
 	}
 	result.respoof = func() (rawSpoofer, error) {
-		fresh, err := newRawSpoofer(conn, method, confirm, ttl)
+		fresh, err := newRawSpoofer(sock, method, confirm, ttl)
 		if err != nil {
 			return nil, wrapPermissionError(err)
 		}
 		return fresh, nil
 	}
 	return result, nil
+}
+
+// socketOf returns the connection under any finalmask TCP masks.
+func socketOf(conn net.Conn) net.Conn {
+	for {
+		mask, ok := conn.(interface{ RawConn() net.Conn })
+		if !ok || mask.RawConn() == nil {
+			return conn
+		}
+		conn = mask.RawConn()
+	}
 }
 
 func defaultConfirmConfig(method Method) confirmConfig {
