@@ -22,6 +22,10 @@ const (
 	// that many hops still sees the fake SNI. Needs the TTL to be below the hop
 	// count to the server, otherwise the server accepts the fake as real data.
 	MethodLowTTL
+	// MethodDecoy222 needs no root: the fake ClientHello goes out on the real
+	// socket with a low TTL and its retransmission carries the real bytes.
+	// See transport/internet/decoy.
+	MethodDecoy222
 )
 
 const (
@@ -31,6 +35,7 @@ const (
 	MethodNameWrongMD5Sig         = "wrong-md5"
 	MethodNameWrongTimestamp      = "wrong-timestamp"
 	MethodNameLowTTL              = "low-ttl"
+	MethodNameDecoy222            = "decoy222"
 )
 
 // DefaultLowTTL is the TTL used by low-ttl when none is configured.
@@ -70,6 +75,8 @@ func ParseMethod(s string) (Method, error) {
 		return MethodWrongTimestamp, nil
 	case MethodNameLowTTL:
 		return MethodLowTTL, nil
+	case MethodNameDecoy222:
+		return MethodDecoy222, nil
 	default:
 		return 0, fmt.Errorf("tls_spoof: unknown method: %s", s)
 	}
@@ -82,9 +89,12 @@ func ParseTTL(method Method, ttl int32) (uint8, error) {
 	if ttl < 0 || ttl > 255 {
 		return 0, fmt.Errorf("tls_spoof: spoofTTL must be between 1 and 255, got %d", ttl)
 	}
+	if method == MethodDecoy222 {
+		return uint8(ttl), nil // 0: measure the hop count automatically
+	}
 	if method != MethodLowTTL {
 		if ttl != 0 {
-			return 0, errors.New("tls_spoof: spoofTTL is only used by the low-ttl method")
+			return 0, errors.New("tls_spoof: spoofTTL is only used by the low-ttl and decoy222 methods")
 		}
 		return 0, nil
 	}
@@ -117,6 +127,8 @@ func (m Method) String() string {
 		return MethodNameWrongTimestamp
 	case MethodLowTTL:
 		return MethodNameLowTTL
+	case MethodDecoy222:
+		return MethodNameDecoy222
 	default:
 		return "unknown"
 	}

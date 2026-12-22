@@ -106,6 +106,9 @@ func WrapWithSpoof(c net.Conn, spoofSNI string, spoofMethodStr string, spoofCoun
 	if err != nil {
 		return nil, errors.New("tls_spoof: invalid options").Base(err)
 	}
+	if method == tlsspoof.MethodDecoy222 {
+		return wrapDecoy222(c, spoofSNI, ttl)
+	}
 	wrapped, err := tlsspoof.NewConn(c, method, spoofSNI, int(spoofCount), ttl)
 	if err != nil {
 		return nil, errors.New("tls_spoof: failed to create spoof conn").Base(err)
