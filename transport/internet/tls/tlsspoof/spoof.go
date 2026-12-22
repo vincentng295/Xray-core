@@ -1,12 +1,15 @@
 package tlsspoof
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/xtls/xray-core/transport/internet/decoy"
 )
 
 type Method int
@@ -38,7 +41,8 @@ const (
 	MethodNameDecoy222            = "decoy222"
 )
 
-// DefaultLowTTL is the TTL used by low-ttl when none is configured.
+// DefaultLowTTL is what low-ttl falls back to when no TTL is configured and
+// the hop count can't be measured.
 const DefaultLowTTL uint8 = 3
 
 func ParseOptions(spoof, method string) (string, Method, error) {
@@ -83,7 +87,7 @@ func ParseMethod(s string) (Method, error) {
 }
 
 // ParseTTL validates the configured spoof TTL for method. 0 means "not set":
-// low-ttl then uses DefaultLowTTL. Other methods ignore the TTL but reject a
+// low-ttl and decoy222 then measure it. Other methods ignore the TTL but reject a
 // value that was set, so a misplaced spoofTTL is not silently dropped.
 func ParseTTL(method Method, ttl int32) (uint8, error) {
 	if ttl < 0 || ttl > 255 {
@@ -97,9 +101,6 @@ func ParseTTL(method Method, ttl int32) (uint8, error) {
 			return 0, errors.New("tls_spoof: spoofTTL is only used by the low-ttl and decoy222 methods")
 		}
 		return 0, nil
-	}
-	if ttl == 0 {
-		return DefaultLowTTL, nil
 	}
 	return uint8(ttl), nil
 }
@@ -184,6 +185,10 @@ type Conn struct {
 	// a fresh raw spoofer so it reads the current sequence numbers. nil disables it.
 	fakeSNI string
 	respoof func() (rawSpoofer, error)
+
+	// report, set by the automatic TTL, gets the server's first bytes
+	report   func(fake, server []byte)
+	reported bool
 }
 
 // NewConn wraps a connection with TLS spoofing. maxInjections controls how
@@ -194,6 +199,13 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, tt
 	// The fake goes out on a raw socket, so masks never touch it. Real data
 	// keeps going through conn, so a finalmask fragment still splits it.
 	sock := socketOf(conn)
+	var report func(fake, server []byte)
+	if method == MethodLowTTL && ttl == 0 {
+		ttl, report = decoy.AutoLowTTL(context.Background(), sock)
+		if ttl == 0 {
+			ttl = DefaultLowTTL
+		}
+	}
 	spoofer, err := newRawSpoofer(sock, method, confirm, ttl)
 	if err != nil {
 		return nil, wrapPermissionError(err)
@@ -203,6 +215,7 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, tt
 		spoofer.Close()
 		return nil, err
 	}
+	result.report = report
 	result.respoof = func() (rawSpoofer, error) {
 		fresh, err := newRawSpoofer(sock, method, confirm, ttl)
 		if err != nil {
@@ -304,6 +317,15 @@ func (c *Conn) Write(b []byte) (n int, err error) {
 		if closeErr != nil && err == nil {
 			return n, func(err error, m string) error { return err }(closeErr, "tls_spoof: close spoofer")
 		}
+	}
+	return n, err
+}
+
+func (c *Conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.report != nil && !c.reported {
+		c.reported = true
+		c.report(c.fakeHello, p[:n])
 	}
 	return n, err
 }

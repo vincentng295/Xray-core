@@ -27,7 +27,7 @@ func TestParseTTL(t *testing.T) {
 		want    uint8
 		wantErr bool
 	}{
-		{"low-ttl default", MethodLowTTL, 0, DefaultLowTTL, false},
+		{"low-ttl auto", MethodLowTTL, 0, 0, false},
 		{"low-ttl explicit", MethodLowTTL, 7, 7, false},
 		{"low-ttl max", MethodLowTTL, 255, 255, false},
 		{"low-ttl too big", MethodLowTTL, 256, 0, true},
