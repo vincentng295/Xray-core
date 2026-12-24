@@ -56,6 +56,10 @@ type Outbound struct {
 	OriginalTarget net.Destination
 	Target         net.Destination
 	RouteTarget    net.Destination
+	// SniffedFromIP is set when sniffing replaced an IP target (OriginalTarget) with a domain in Target,
+	// and OriginalTarget is a real IP, not a FakeDNS one. The final outbound may dial OriginalTarget
+	// instead of resolving the sniffed domain again.
+	SniffedFromIP bool
 	// Gateway address
 	Gateway net.Address
 	// Tag of the outbound proxy that handles the connection.

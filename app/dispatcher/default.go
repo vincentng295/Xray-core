@@ -298,6 +298,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 					ob.RouteTarget = destination
 				} else {
 					ob.Target = destination
+					ob.SniffedFromIP = !isFakeIP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address.Family().IsIP()
 				}
 			}
 			d.routedDispatch(ctx, outbound, destination)
@@ -353,6 +354,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 				ob.RouteTarget = destination
 			} else {
 				ob.Target = destination
+				ob.SniffedFromIP = !isFakeIP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address.Family().IsIP()
 			}
 		}
 		d.routedDispatch(ctx, outbound, destination)

@@ -334,6 +334,11 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	}
 
 	destination := ob.Target
+	if ob.SniffedFromIP && destination.Address.Family().IsDomain() && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address.Family().IsIP() {
+		// The domain was sniffed from this IP: dial the original destination instead of resolving the domain again.
+		errors.LogInfo(ctx, "sniffed domain ", destination.Address.Domain(), ", dialing original destination ", ob.OriginalTarget.Address)
+		destination.Address = ob.OriginalTarget.Address
+	}
 	origTargetAddr := ob.OriginalTarget.Address
 	if origTargetAddr == nil {
 		origTargetAddr = ob.Target.Address
