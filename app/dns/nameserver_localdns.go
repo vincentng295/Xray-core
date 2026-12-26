@@ -201,8 +201,17 @@ func (c *systemDNSClient) doFetch(ctx context.Context) ([]net.IP, error) {
 	}
 }
 
+// hasSystemDNS tells whether localdns can learn the system's DNS servers, from
+// the host process or from the platform itself.
+func hasSystemDNS() bool {
+	return platformHasSystemDNS || hasSystemDNSFD()
+}
+
 func fetchSystemDNSIPs(ctx context.Context) ([]net.IP, error) {
-	return getSystemDNSClient().fetch(ctx)
+	if client := getSystemDNSClient(); client != nil {
+		return client.fetch(ctx)
+	}
+	return platformSystemDNS(ctx)
 }
 
 func filterSystemDNSIPs(ips []net.IP, option dns_feature.IPOption) []net.IP {
@@ -241,7 +250,7 @@ func NewSystemDNSNameServer(port net.Port, dispatcher routing.Dispatcher, disabl
 	if port == 0 {
 		port = net.Port(53)
 	}
-	errors.LogInfo(context.Background(), "DNS: created localdns client using ", systemDNSFDEnv, " (port ", port, ")")
+	errors.LogInfo(context.Background(), "DNS: created localdns client (port ", port, ")")
 	return &SystemDNSNameServer{
 		port:            port,
 		dispatcher:      dispatcher,

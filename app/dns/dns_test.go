@@ -1084,7 +1084,7 @@ func TestPurposeSelectsServer(t *testing.T) {
 
 	v, err := core.New(config)
 	common.Must(err)
-	client := v.GetFeature(feature_dns.ClientType()).(feature_dns.Client)
+	client := v.DNS
 
 	for _, tc := range []struct {
 		purpose feature_dns.Purpose
@@ -1094,7 +1094,7 @@ func TestPurposeSelectsServer(t *testing.T) {
 		{feature_dns.PurposeHijack, net.IP{2, 2, 2, 2}},
 		{feature_dns.PurposeRouting, net.IP{2, 2, 2, 2}},
 	} {
-		ips, _, err := client.LookupIP("purpose-"+tc.purpose.String()+".example.com", feature_dns.IPOption{
+		ips, _, err := client.LookupIP(context.Background(), "purpose-"+tc.purpose.String()+".example.com", feature_dns.IPOption{
 			IPv4Enable: true,
 			Purpose:    tc.purpose,
 		})

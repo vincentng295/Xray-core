@@ -326,7 +326,7 @@ func (s *DNS) LookupIP(ctx context.Context, domain string, option dns.IPOption) 
 		return ips, 10, nil // same ttl as hosts
 	}
 
-	if isLocalDNSName(domain) && hasSystemDNSFD() {
+	if isLocalDNSName(domain) && hasSystemDNS() {
 		rawIPs, err := fetchSystemDNSIPs(s.ctx)
 		if err != nil {
 			return nil, 0, errors.New("returning nil for domain ", domain).Base(err)
