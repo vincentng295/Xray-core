@@ -13,6 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/sys/unix"
 )
 
@@ -132,6 +133,10 @@ func (t *LinuxTun) ConfigureSystemDNS(ctx context.Context, inboundTag string) er
 		return errors.New("no DNS path at ", address.String(), ":53").Base(err)
 	}
 
+	// The resolver lists this address among the system's DNS servers from now
+	// on: Xray's own queries, like those of localdns, must not be sent there.
+	internet.SkipDNSServers([]netip.Addr{address})
+
 	// Applied as a sequence with rollback: a half-configured resolver would be
 	// worse than none at all.
 	if err := runResolvectl("dns", iface, address.String()); err != nil {
@@ -160,6 +165,7 @@ func (t *LinuxTun) rollbackSystemDNS(iface string, cause error) error {
 		// why the revert was attempted.
 		return errors.New("revert failed, per-link DNS settings may remain").Base(errors.Combine(err, cause))
 	}
+	internet.SkipDNSServers(nil)
 	return cause
 }
 
@@ -172,6 +178,7 @@ func (t *LinuxTun) revertSystemDNS() error {
 		return err
 	}
 	t.systemDNSSet = false
+	internet.SkipDNSServers(nil)
 	return nil
 }
 
@@ -184,6 +191,7 @@ func (t *LinuxTun) unsetSystemDNS() {
 
 	if t.ifaceName() == "" {
 		// The link is gone, and its per-link settings went with it.
+		internet.SkipDNSServers(nil)
 		t.systemDNSSet = false
 		t.systemDNSDirty = false
 		return
