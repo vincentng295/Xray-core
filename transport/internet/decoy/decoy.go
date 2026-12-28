@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 type decoyMethod int
@@ -55,8 +57,9 @@ type dropMode int
 const (
 	dropAuto dropMode = iota
 	dropTTL
-	dropOptions
+	// auto tries these in this order: many networks drop packets with IP options at once
 	dropMD5
+	dropOptions
 	dropKinds
 )
 
@@ -97,6 +100,15 @@ type decoyOption struct {
 	hello  func(name string, below int) []byte
 	// Windows: TransmitFile even as administrator, no WinDivert
 	transmitFile bool
+	// how the real ClientHello is cut into TLS records, a word of cutWords or "" for cut4
+	cut string
+	// the shortest decoy wanted, 0 for any
+	least int
+}
+
+var cutWords = map[string]string{
+	"cut3": "first cut, name cut only when the name comes after it",
+	"cut4": "first cut, name cut always",
 }
 
 type Option = decoyOption
@@ -118,12 +130,19 @@ func Parse(spec string) (*Option, bool) {
 		o.transmitFile = true
 		word, rest, _ = strings.Cut(rest, ".")
 	}
-	if (word == "hellostart" || word == "hostname") && strings.Contains(rest, ".") {
+	if cutWords[word] != "" && strings.Contains(rest, ".") {
+		o.cut = word
+		word, rest, _ = strings.Cut(rest, ".")
+	}
+	if (word == "cut1" || word == "cut2" || word == "hellostart" || word == "hostname") && strings.Contains(rest, ".") {
 		return nil, false
 	}
 	if m, ok := methodByWord(word); ok && (m == decoyHex || strings.Contains(rest, ".")) {
 		o.method = m
 		word, rest, _ = strings.Cut(rest, ".")
+	}
+	if o.cut != "" && o.method != decoyHello && o.method != decoyHex {
+		return nil, false
 	}
 	name, explicitDrop := word, false
 	if rest != "" {
@@ -166,6 +185,9 @@ func (o *Option) Embedded() bool { return o.method == decoyEmbed }
 func (o *Option) Strict() bool { return o.strict }
 
 func (o *Option) TransmitFile() bool { return o.transmitFile }
+
+// Cuts is empty when the dialMode doesn't choose them.
+func (o *Option) Cuts() string { return cutWords[o.cut] }
 
 func (o *Option) Method() string { return methods[o.method].word }
 
@@ -252,28 +274,58 @@ func swapPlan(data []byte, start, end int, o *decoyOption) decoyPlan {
 	return decoyPlan{real: framed[:recEnd], decoy: whole, tail: framed[recEnd:], how: "swap"}
 }
 
-func helloPlan(data []byte, start, end int, o *decoyOption) decoyPlan {
-	var decoy, framed []byte
-	if o.hello != nil {
-		if decoy = o.hello(o.decoy, len(data)); decoy != nil {
-			framed = tlsRecordSplit(data, len(decoy))
-		}
+// frame cuts the real ClientHello into TLS records for a decoy of n bytes. The first cut is
+// where the decoy ends: some filters drop the connection unless a record header follows the
+// decoy's record. The name cut is in the middle of the real name: other filters read the later
+// packets too. They skip a ClientHello that goes on past the end of its record, as in the first
+// part, but when the rest needs a second packet, they read that one as a list of extensions.
+func (o *decoyOption) frame(data []byte, start, end, n int) []byte {
+	if n >= tlsRecordEnd(data) {
+		return nil
 	}
-	if framed == nil {
+	name, last := (start+end)/2, n-tlsRecordHeader
+	switch {
+	case start >= n:
+		return tlsRecordSplit(data, n, name)
+	case o.cut == "cut3", end > n:
+		return tlsRecordSplit(data, n)
+	case name >= last:
+		// the name ends with the decoy, no room for both: a cut before its extension moves the
+		// first cut into the name
+		name = start - sniNameAt
+	}
+	// the header of the name cut moves the rest on
+	return tlsRecordSplit(data, name, last)
+}
+
+// helloPlan's decoy is Chrome 120's ClientHello: without a post-quantum key share it fits in
+// one packet. A real ClientHello that is not longer gets a decoy of its own fingerprint, or
+// the small one where that is not shorter either.
+func helloPlan(data []byte, start, end int, o *decoyOption) decoyPlan {
+	var decoy []byte
+	below := tlsRecordEnd(data)
+	// Chrome pads a shorter ClientHello to 517 bytes
+	if below > 517 {
+		decoy = ClientHello(o.decoy, utls.HelloChrome_120, o.least, below)
+	}
+	if decoy == nil && o.hello != nil {
+		decoy = o.hello(o.decoy, below)
+	}
+	if decoy == nil || len(decoy) >= below {
 		var err error
 		if decoy, err = freshHello(o.decoy); err != nil {
 			return decoyPlan{why: "hello: no decoy ClientHello, " + err.Error()}
 		}
-		framed = tlsRecordSplit(data, len(decoy))
 	}
+	framed := o.frame(data, start, end, len(decoy))
 	if framed == nil {
 		return fellBack(swapPlan(data, start, end, o), "hello: the ClientHello is not whole in the write, or not longer than the decoy")
 	}
 	return decoyPlan{real: framed[:len(decoy)], decoy: decoy, tail: framed[len(decoy):], how: "hello"}
 }
 
-func hexPlan(data []byte, _, _ int, o *decoyOption) decoyPlan {
-	framed := tlsRecordSplit(data, len(o.raw))
+func hexPlan(data []byte, start, end int, o *decoyOption) decoyPlan {
+	framed := o.frame(data, start, end, len(o.raw))
 	if framed == nil {
 		return decoyPlan{why: "the hex decoy is not shorter than the ClientHello"}
 	}
@@ -455,6 +507,27 @@ func tlsRecordSplit(data []byte, cuts ...int) []byte {
 	return append(out, data[end:]...)
 }
 
+// ClientHello is a ClientHello of fingerprint id for name, shorter than below, preferably
+// one of at least least bytes with name early enough to be in the first packet.
+func ClientHello(name string, id utls.ClientHelloID, least, below int) (fits []byte) {
+	for range 24 {
+		u := utls.UClient(nil, &utls.Config{ServerName: name, InsecureSkipVerify: true}, id)
+		if u.BuildHandshakeState() != nil {
+			break
+		}
+		raw := u.HandshakeState.Hello.Raw
+		hello := append([]byte{0x16, 3, 1, byte(len(raw) >> 8), byte(len(raw))}, raw...)
+		if len(hello) < below {
+			fits = hello
+			if len(hello) >= least && bytes.Index(hello, []byte(name)) < 1000 {
+				break
+			}
+		}
+		id.Seed = nil // a new shape for the randomized fingerprints
+	}
+	return fits
+}
+
 func smallHello(name string) ([]byte, error) {
 	client, server := gonet.Pipe()
 	defer server.Close()
@@ -533,6 +606,12 @@ func refreshed(hello []byte, spans [][2]int) []byte {
 
 func isChangeCipherSpec(p []byte) bool {
 	return len(p) == 6 && p[0] == 0x14 && p[3] == 0 && p[4] == 1
+}
+
+// partialHello: b is the start of a ClientHello record, a later write brings the rest.
+func partialHello(b []byte) bool {
+	return len(b) > 0 && b[0] == tlsHandshakeRecord && (len(b) == 1 || b[1] == 3) &&
+		(len(b) <= tlsRecordHeader || b[tlsRecordHeader] == tlsClientHello && len(b) < tlsRecordEnd(b))
 }
 
 func secondHelloAt(p []byte) int {

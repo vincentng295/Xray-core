@@ -68,7 +68,7 @@ func openFDs(t *testing.T) int {
 }
 
 func TestMeasureHopClosesEverySocket(t *testing.T) {
-	ln, _, raw := loopbackConn(t, &net.Dialer{})
+	ln, conn, raw := loopbackConn(t, &net.Dialer{})
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -76,10 +76,10 @@ func TestMeasureHopClosesEverySocket(t *testing.T) {
 	refused := closed.Addr().(*net.TCPAddr)
 	closed.Close()
 	before := openFDs(t)
-	if hop := measureHop(context.Background(), raw, refused, false, nil); hop != 0 {
+	if hop := measureHop(context.Background(), raw, conn.LocalAddr(), refused, nil, 0); hop != 0 {
 		t.Fatalf("a closed port: got hop %d, want 0", hop)
 	}
-	if hop := measureHop(context.Background(), raw, ln.Addr().(*net.TCPAddr), false, nil); hop != ttlNearest-1 {
+	if hop := measureHop(context.Background(), raw, conn.LocalAddr(), ln.Addr().(*net.TCPAddr), nil, 0); hop != ttlNearest-1 {
 		t.Fatalf("loopback: got hop %d, want %d (nearer than ttlNearest)", hop, ttlNearest-1)
 	}
 	if after := openFDs(t); after != before {
@@ -96,11 +96,12 @@ func TestMeasureHopRunsTheDialerControllers(t *testing.T) {
 			}
 		})
 	}}
-	ln, _, raw := loopbackConn(t, &net.Dialer{})
-	if hop := measureHop(context.Background(), raw, ln.Addr().(*net.TCPAddr), false, controllers); hop != ttlNearest-1 {
+	ln, conn, raw := loopbackConn(t, &net.Dialer{})
+	if hop := measureHop(context.Background(), raw, conn.LocalAddr(), ln.Addr().(*net.TCPAddr), controllers, 0); hop != ttlNearest-1 {
 		t.Fatalf("got hop %d, want %d", hop, ttlNearest-1)
 	}
-	if want := int32(len(hopCoarse) + hopFineTries); probes.Load() != want {
+	// the coarse TTLs, then 3 and 4
+	if want := int32(len(hopCoarse) + 2); probes.Load() != want {
 		t.Fatalf("the controllers saw %d probes, want %d", probes.Load(), want)
 	}
 }
@@ -115,24 +116,31 @@ func TestMeasureHopCopiesSocketRoute(t *testing.T) {
 			_ = unix.BindToDevice(int(fd), "lo")
 		})
 	}}
-	ln, _, raw := loopbackConn(t, d)
-	defer func() { hopSocketHook = nil }()
-	probes := 0
-	hopSocketHook = func(fd int) {
-		probes++
-		mark, _ := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_MARK)
-		dev, _ := unix.GetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE)
-		sa, _ := unix.Getsockname(fd)
-		local, _ := sa.(*unix.SockaddrInet4)
-		if mark != 0x2a || dev != "lo" || local == nil || local.Addr != [4]byte{127, 0, 0, 5} {
-			t.Errorf("probe %d: mark %#x, device %q, local %+v", probes, mark, dev, sa)
-		}
+	ln, conn, raw := loopbackConn(t, d)
+	_, prepare, err := hopRoute(context.Background(), raw, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hop := measureHop(context.Background(), raw, ln.Addr().(*net.TCPAddr), false, nil); hop != ttlNearest-1 {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	err = prepare(uintptr(fd), 9)
+	mark, _ := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_MARK)
+	dev, _ := unix.GetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE)
+	ttl, _ := unix.GetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_TTL)
+	if err != nil || mark != 0x2a || dev != "lo" || ttl != 9 {
+		t.Fatalf("a probe socket has mark %#x, device %q, TTL %d, %v", mark, dev, ttl, err)
+	}
+	if hop := measureHop(context.Background(), raw, conn.LocalAddr(), ln.Addr().(*net.TCPAddr), nil, 0); hop != ttlNearest-1 {
 		t.Fatalf("got hop %d, want %d", hop, ttlNearest-1)
 	}
-	if want := len(hopCoarse) + hopFineTries; probes != want {
-		t.Fatalf("%d probes, want %d", probes, want)
+	_ = ln.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
+	for range 1 + len(hopCoarse) + 2 {
+		if from := accept(t, ln).RemoteAddr().(*net.TCPAddr).IP; !from.Equal(net.IP{127, 0, 0, 5}) {
+			t.Fatalf("a probe left from %v", from)
+		}
 	}
 }
 
@@ -178,7 +186,7 @@ func TestVerdict(t *testing.T) {
 		}
 		d.verdict(before, before)
 		e := ttls.m["k"]
-		if failed := !e.until.After(e.at.Add(ttlRetry)); failed != c.failed || c.server == "data" && e.fails != 0 || c.server == "we close first" && e.fails != 1 {
+		if failed := e.margin != ttlMargin; failed != c.failed || c.server == "data" && e.fails != 0 || c.server == "we close first" && e.fails != 1 {
 			t.Errorf("server %s: entry %+v", c.server, e)
 		}
 	}
@@ -256,8 +264,8 @@ func TestPickDropChain(t *testing.T) {
 	until := time.Now().Add(ttlLifetime)
 	ttls.m["near"] = &ttlEntry{hop: 3, margin: ttlMargin, at: time.Now(), until: until}
 	ttls.m["far"] = &ttlEntry{hop: 19, margin: ttlMargin, at: time.Now(), until: until}
-	ttls.m["options reached"] = &ttlEntry{hop: 3, margin: ttlMargin, at: time.Now(), until: until}
-	ttls.m["options reached"].bad[dropOptions] = true
+	ttls.m["md5 reached"] = &ttlEntry{hop: 3, margin: ttlMargin, at: time.Now(), until: until}
+	ttls.m["md5 reached"].bad[dropMD5] = true
 	ttls.m["both reached"] = &ttlEntry{hop: 3, margin: ttlMargin, at: time.Now(), until: until}
 	ttls.m["both reached"].bad = [dropKinds]bool{dropOptions: true, dropMD5: true}
 	defer func(old func() bool) { md5Supported = old }(md5Supported)
@@ -268,11 +276,11 @@ func TestPickDropChain(t *testing.T) {
 		ok        bool
 	}{
 		{"far", false, true, ttlDrop(17), true},
-		{"near", false, true, decoyDrop{kind: dropOptions}, true},
-		{"near", true, true, decoyDrop{kind: dropMD5}, true},
+		{"near", false, true, decoyDrop{kind: dropMD5}, true},
+		{"near", false, false, decoyDrop{kind: dropOptions}, true},
 		{"near", true, false, decoyDrop{}, false},
-		{"options reached", false, true, decoyDrop{kind: dropMD5}, true},
-		{"options reached", false, false, decoyDrop{}, false},
+		{"md5 reached", false, true, decoyDrop{kind: dropOptions}, true},
+		{"md5 reached", true, true, decoyDrop{}, false},
 		{"both reached", false, true, decoyDrop{}, false},
 	} {
 		md5Supported = func() bool { return c.md5 }
