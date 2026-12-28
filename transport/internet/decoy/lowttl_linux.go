@@ -26,8 +26,8 @@ func AutoLowTTL(ctx context.Context, conn gonet.Conn) (ttl uint8, report func(fa
 		return 0, nil
 	}
 	key := ttlKey(conn.LocalAddr(), addr)
-	t := ttls.decoyTTL(key, func() int {
-		return measureHop(ctx, raw, addr, addr.IP.To4() == nil, DialControllers())
+	t := ttls.decoyTTL(key, func(near int) int {
+		return measureHop(ctx, raw, conn.LocalAddr(), addr, DialControllers(), near)
 	})
 	if t <= 0 {
 		return 0, nil

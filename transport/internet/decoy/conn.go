@@ -4,6 +4,9 @@ package decoy
 
 import (
 	"bytes"
+	"context"
+	gonet "net"
+	"slices"
 	"syscall"
 	"time"
 
@@ -19,15 +22,14 @@ const (
 	decoyQueueWait  = time.Second
 	decoyPoll       = time.Millisecond
 	decoyAckWait    = 5 * time.Second
-	decoySettle     = 5 * time.Millisecond
+	decoySettle     = 30 * time.Millisecond
 	decoySettleMost = 500 * time.Millisecond
 	hopLast         = 30
-	hopFineTries    = 2
-	hopWait         = 2500 * time.Millisecond
-	hopGrace        = 20 * time.Millisecond
+	hopWait         = 500 * time.Millisecond
+	hopWaitMost     = 2500 * time.Millisecond
 )
 
-var hopCoarse = []int{4, 6, 12, 20, 24}
+var hopCoarse = []int{4, 8, 12, 16, 20, 24}
 
 var ipOptionNops = []byte{1, 1, 1, 1}
 
@@ -40,17 +42,30 @@ func (c *decoyConn) RawConn() net.Conn { return c.Conn }
 func (c *decoyConn) SyscallConn() (syscall.RawConn, error) { return c.raw, nil }
 
 func (c *decoyConn) Write(p []byte) (int, error) {
-	if c.phase.CompareAndSwap(0, 1) {
-		return c.spoof(p, 0, true)
+	phase, before := c.phase.Load(), len(c.held)
+	if phase == 2 || len(p) == 0 || phase == 1 && before == 0 && isChangeCipherSpec(p) {
+		return c.Conn.Write(p)
 	}
-	// the second ClientHello, after a HelloRetryRequest
-	if c.phase.Load() == 1 && !isChangeCipherSpec(p) {
-		c.phase.Store(2)
-		if at := secondHelloAt(p); at >= 0 {
-			return c.spoof(p, at, false)
-		}
+	c.held = append(c.held, p...)
+	b, at := c.held, 0
+	if phase == 1 && len(b) >= 6 && isChangeCipherSpec(b[:6]) {
+		at = 6
 	}
-	return c.Conn.Write(p)
+	// freedom writes what it reads from the app's connection, often one packet of a ClientHello at a time
+	if partialHello(b[at:]) {
+		return len(p), nil
+	}
+	c.held = nil
+	c.phase.Store(phase + 1)
+	var n int
+	var err error
+	// the second ClientHello comes after a HelloRetryRequest
+	if phase == 0 || secondHelloAt(b) >= 0 {
+		n, err = c.spoof(b, at, phase == 0)
+	} else {
+		n, err = c.Conn.Write(b)
+	}
+	return max(0, n-before), err
 }
 
 func (c *decoyConn) unchanged(p []byte, why string) (int, error) {
@@ -96,6 +111,41 @@ func (c *decoyConn) pickDrop() (decoyDrop, bool) {
 	return decoyDrop{}, false
 }
 
+// silentWait is how long the server may stay silent before the decoy counts as lost: a
+// firewall that did not see it first lets nothing through. rttUs is 0 when it was not measured,
+// as after a lost SYN: Windows may send the rest, or repeat it, only after 3 s then.
+func silentWait(rttUs uint32) time.Duration {
+	if rttUs == 0 {
+		return 4500 * time.Millisecond
+	}
+	return max(time.Second, 4*time.Duration(rttUs)*time.Microsecond)
+}
+
+// giveUp closes the connection after silentWait: a new one is faster than waiting for it.
+func (c *decoyConn) giveUp() {
+	c.reported.Store(true)
+	Count("noreply")
+	errors.LogWarning(c.ctx, "Decoy222: closed the connection to ", c.addr, ", no answer after the decoy sent with ", c.drop)
+	ttls.failed(c.key, c.drop)
+	c.Close()
+}
+
+// CloseSilent is giveUp for embed, which has no decoyConn. Called before the first bytes go out,
+// it closes conn after silentWait when nothing came back.
+func CloseSilent(ctx context.Context, conn net.Conn, raw syscall.RawConn) {
+	wait, silent := watchSilent(raw)
+	if silent == nil {
+		return
+	}
+	time.AfterFunc(wait, func() {
+		if silent() {
+			Count("noreply")
+			errors.LogWarning(ctx, "Decoy222 embed: closed the connection to ", conn.RemoteAddr(), ", no answer after the decoy")
+			conn.Close()
+		}
+	})
+}
+
 func ttlSockopt(ipv6 bool) (level, opt int) {
 	if ipv6 {
 		return syscall.IPPROTO_IPV6, syscall.IPV6_UNICAST_HOPS
@@ -103,30 +153,153 @@ func ttlSockopt(ipv6 bool) (level, opt int) {
 	return syscall.IPPROTO_IP, syscall.IP_TTL
 }
 
-// searchHop finds the lowest TTL that completes: a coarse round, then every TTL below its
-// answer. round gives the lowest TTL of its list that connected, 0 when none did.
-func searchHop(round func(ttls []int) int) int {
-	hop, below := round(hopCoarse), 0
-	if hop == 0 {
-		hop, below = round([]int{hopLast}), hopCoarse[len(hopCoarse)-1]
+// autoTTL measures how far the server is and stays ttlMargin below.
+func (c *decoyConn) autoTTL() int {
+	return ttls.decoyTTL(c.key, func(near int) int {
+		hop := measureHop(c.ctx, c.raw, c.LocalAddr(), c.addr, c.controllers, near)
+		errors.LogDebug(c.ctx, "Decoy222: hop ", hop, " for ", c.addr)
+		return hop
+	})
+}
+
+func MeasureHop(ctx context.Context, conn net.Conn) int {
+	sc, ok := conn.(syscall.Conn)
+	addr, isTCP := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok || !isTCP {
+		return -1
 	}
-	if hop == 0 {
-		return 0
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return -1
 	}
-	for _, ttl := range hopCoarse {
-		if ttl < hop {
-			below = ttl
+	return measureHop(ctx, raw, conn.LocalAddr(), addr, nil, 0)
+}
+
+// measureHop returns the lowest TTL whose SYN completes, 0 when none does, -1 when the real
+// socket is closed already. The probes leave from its local IP to take its route.
+func measureHop(ctx context.Context, raw syscall.RawConn, local net.Addr, remote *net.TCPAddr, controllers []Controller, near int) int {
+	rttUs, prepare, err := hopRoute(ctx, raw, remote.IP.To4() == nil)
+	if err != nil {
+		return -1
+	}
+	d := gonet.Dialer{KeepAlive: -1}
+	if la, ok := local.(*net.TCPAddr); ok {
+		d.LocalAddr = &gonet.TCPAddr{IP: la.IP, Zone: la.Zone}
+	}
+	rtt := time.Duration(rttUs) * time.Microsecond
+	if rtt == 0 {
+		// the check of near would wait hopWaitMost for a server that is farther
+		near = 0
+	}
+	dial := func(ctx context.Context, ttl int) bool {
+		d := d
+		d.Control = func(network, address string, rc syscall.RawConn) error {
+			for _, ctl := range controllers {
+				if err := ctl(network, address, rc); err != nil {
+					return err
+				}
+			}
+			var err error
+			if cerr := rc.Control(func(fd uintptr) { err = prepare(fd, ttl) }); cerr != nil {
+				return cerr
+			}
+			return err
 		}
+		conn, err := d.DialContext(ctx, "tcp", remote.String())
+		if err != nil {
+			return false
+		}
+		// linger 0: a reset, so no probe stays half open at the server or in TIME_WAIT
+		_ = conn.(*gonet.TCPConn).SetLinger(0)
+		conn.Close()
+		return true
 	}
-	// per-flow load balancing gives one server several path lengths: two flows per TTL
-	var fine []int
-	for ttl := max(below+1, ttlNearest-1); ttl < hop; ttl++ {
-		for range hopFineTries {
+	return searchHop(near, func(ttls []int) int { return hopRound(context.WithoutCancel(ctx), rtt, ttls, dial) })
+}
+
+// searchHop finds the lowest TTL that completes: a coarse round, then the TTLs up to its
+// answer. round gives the lowest TTL of its list that connected, 0 when none did. Most servers
+// are as far as the last one, near, and one round of three probes confirms that. One probe lost
+// never gives a decoy that reaches the server.
+func searchHop(near int, round func(ttls []int) int) int {
+	coarse, hop := slices.Clone(hopCoarse), 0
+	if low := near - ttlMargin; low > 0 {
+		if hop = round([]int{low, low, near + 1}); hop == near+1 {
+			return near
+		}
+		// this one is nearer if low connected, else farther
+		coarse = slices.DeleteFunc(coarse, func(ttl int) bool { return (ttl < low) != (hop == low) })
+	}
+	if found := round(coarse); found > 0 {
+		hop = found
+	}
+	if hop == 0 {
+		hop = round([]int{hopLast})
+	}
+	for hop > 0 {
+		below := 0
+		for _, ttl := range hopCoarse {
+			if ttl < hop {
+				below = ttl
+			}
+		}
+		// both ends go out again: below connects if its probe was lost before
+		var fine []int
+		for ttl := max(below, ttlNearest-1); ttl <= hop; ttl++ {
 			fine = append(fine, ttl)
 		}
+		switch found := round(fine); {
+		case found == 0:
+			// not even hop came back, so this round is lost: the decoy takes below
+			return below + ttlMargin
+		case found > below:
+			return found
+		}
+		hop = below
 	}
-	if lower := round(fine); lower > 0 {
-		hop = lower
+	return 0
+}
+
+// hopTime is how long a round lasts: a probe completes one round trip after it left.
+func hopTime(rtt time.Duration) time.Duration {
+	return min(max(hopWait, 2*rtt+100*time.Millisecond), hopWaitMost)
+}
+
+// hopRound dials once with each TTL, all at the same time, and returns the lowest that connected.
+// A probe that dies on the way gets no answer, so a round takes all of hopTime: a late answer looks
+// the same until it comes, and a low TTL missed gives a decoy that reaches the server. rtt is 0 when
+// it was not measured: the first answer tells it then, and may take hopWaitMost.
+func hopRound(ctx context.Context, rtt time.Duration, ttls []int, dial func(ctx context.Context, ttl int) bool) int {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	start, wait := time.Now(), hopWaitMost
+	if rtt > 0 {
+		wait = hopTime(rtt)
+	}
+	end := time.AfterFunc(wait, cancel)
+	defer end.Stop()
+	got := make(chan int, len(ttls))
+	for _, ttl := range ttls {
+		go func() {
+			if !dial(ctx, ttl) {
+				ttl = 0
+			}
+			got <- ttl
+		}()
+	}
+	hop := 0
+	for range ttls {
+		ttl := <-got
+		if ttl == 0 {
+			continue
+		}
+		if rtt == 0 {
+			rtt = time.Since(start)
+			end.Reset(hopTime(rtt) - rtt)
+		}
+		if hop == 0 || ttl < hop {
+			hop = ttl
+		}
 	}
 	return hop
 }

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	gonet "net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -24,7 +23,10 @@ const (
 	slotWait       = decoyAckWait + time.Second
 	sioTCPInfo     = 0xD8000027
 	ipOptions      = 1
+	ipUserMTU      = 76
 	tcpEstablished = 4
+	// IP_USER_MTU takes 576 or more, the headers of an IPv4 packet are 40 of them
+	shortestResend = 536
 )
 
 var (
@@ -33,6 +35,8 @@ var (
 	slots      = make(chan struct{}, 2)
 	slotWarned atomic.Int64
 	fileSerial atomic.Uint64
+	// this Windows did not go back to full packets after a short resend
+	keepResend atomic.Bool
 )
 
 // tcpInfo is TCP_INFO_v0 from mstcpip.h, Windows 10 1703 and later.
@@ -46,11 +50,20 @@ type tcpInfo struct {
 	SynRetrans                                              uint8
 }
 
+// acked counts the bytes the server has confirmed.
+func (i *tcpInfo) acked() uint64 {
+	return i.BytesOut - uint64(i.BytesRetrans) - uint64(i.InFlight)
+}
+
 func handleInfo(h windows.Handle) *tcpInfo {
 	var version, n uint32
 	info := &tcpInfo{}
 	if windows.WSAIoctl(h, sioTCPInfo, (*byte)(unsafe.Pointer(&version)), uint32(unsafe.Sizeof(version)), (*byte)(unsafe.Pointer(info)), uint32(unsafe.Sizeof(*info)), &n, nil, 0) != nil {
 		return nil
+	}
+	// 3 s stands for nothing measured, as after a lost SYN: every wait would follow it
+	if info.RttUs >= 3000000 {
+		info.RttUs = 200000
 	}
 	return info
 }
@@ -91,10 +104,12 @@ type decoyConn struct {
 	controllers []Controller
 	key         string
 	phase       atomic.Int32
+	held        []byte
 	drop        decoyDrop
 	end         int
 	before      *tcpInfo
 	divert      bool
+	resent      atomic.Bool
 	sid         atomic.Pointer[[]byte]
 	reported    atomic.Bool
 }
@@ -113,11 +128,14 @@ func newDecoyConn(ctx context.Context, conn net.Conn, opt *decoyOption, controll
 	if opt.drop.kind == dropAuto {
 		c.key = ttlKey(conn.LocalAddr(), addr)
 	}
-	go warnForeignAddress(ctx, opt.decoy, addr.IP)
 	return c, nil
 }
 
 func (c *decoyConn) spoof(p []byte, skip int, first bool) (int, error) {
+	divert := c.useDivert()
+	if !divert && !c.ipv6 {
+		c.opt.least = shortestResend
+	}
 	plan, ok := buildDecoyPlan(p[skip:], c.opt)
 	if !ok {
 		return c.unchanged(p, plan.why)
@@ -153,7 +171,6 @@ func (c *decoyConn) spoof(p []byte, skip int, first bool) (int, error) {
 			return sent + n, err
 		}
 	}
-	divert := c.useDivert()
 	if first {
 		// set before the send: the answer can arrive before it returns
 		c.drop, c.end, c.before, c.divert = drop, len(pre)+len(plan.real), before, divert
@@ -163,10 +180,11 @@ func (c *decoyConn) spoof(p []byte, skip int, first bool) (int, error) {
 	}
 	var queued bool
 	var err error
+	acked := make(chan struct{})
 	if divert {
 		queued, err = c.divertSend(plan.real, plan.decoy, drop)
 	} else {
-		queued, err = decoySend(c.ctx, c.raw, plan.real, plan.decoy, drop, c.ipv6)
+		queued, err = decoySend(c.ctx, c.raw, plan.real, plan.decoy, drop, c.ipv6, acked)
 	}
 	switch _, intact := err.(noDecoy); {
 	case err == nil:
@@ -200,8 +218,51 @@ func (c *decoyConn) spoof(p []byte, skip int, first bool) (int, error) {
 		if err != nil {
 			return min(sent+n, len(p)), err
 		}
+		if !divert && !c.ipv6 {
+			c.shortResend(len(plan.real), acked)
+		}
 	}
 	return len(p), nil
+}
+
+// shortResend makes Windows' resend of the first part as long as that part, n bytes: Windows
+// fills it up to a full packet with bytes that follow, which the server has. Packets stay that
+// short until the server has the first part. It needs Windows 10 2004 or later.
+func (c *decoyConn) shortResend(n int, acked <-chan struct{}) {
+	before := connInfo(c.raw)
+	if before == nil || n >= int(before.Mss) || keepResend.Load() {
+		return
+	}
+	mtu := max(n, shortestResend) + 40
+	if before.Timestamps {
+		mtu += 12
+	}
+	limited := false
+	_ = c.raw.Control(func(fd uintptr) {
+		h := windows.Handle(fd)
+		// a limit the user set stays, -1 is none
+		if old, err := windows.GetsockoptInt(h, windows.IPPROTO_IP, ipUserMTU); err == nil && old == -1 {
+			limited = windows.SetsockoptInt(h, windows.IPPROTO_IP, ipUserMTU, mtu) == nil
+		}
+	})
+	if !limited {
+		return
+	}
+	go func() {
+		<-acked
+		var after *tcpInfo
+		_ = c.raw.Control(func(fd uintptr) {
+			h := windows.Handle(fd)
+			_ = windows.SetsockoptInt(h, windows.IPPROTO_IP, ipUserMTU, -1)
+			// Windows works out the packet size again when the IP options are set, here to none
+			_ = windows.Setsockopt(h, windows.IPPROTO_IP, ipOptions, &ipOptionNops[0], 0)
+			after = handleInfo(h)
+		})
+		if after != nil && after.Mss < before.Mss {
+			keepResend.Store(true)
+			errors.LogWarning(c.ctx, "Decoy222: packets to ", c.addr, " stay at ", after.Mss, " bytes, later connections keep Windows' long resend")
+		}
+	}()
 }
 
 func (c *decoyConn) reportReached() {
@@ -221,18 +282,38 @@ func (c *decoyConn) reportReached() {
 	}
 }
 
-func (c *decoyConn) autoTTL() int {
-	return ttls.decoyTTL(c.key, func() int {
-		hop := measureHop(c.ctx, c.raw, c.LocalAddr(), c.addr, c.ipv6, c.controllers)
-		errors.LogDebug(c.ctx, "Decoy222: hop ", hop, " for ", c.addr)
-		return hop
-	})
-}
-
 // noDecoy: the real bytes went out intact, only the decoy did not.
 type noDecoy string
 
 func (e noDecoy) Error() string { return string(e) }
+
+// silent: nothing came back since the decoy, not even a SACK.
+func (c *decoyConn) silent(info *tcpInfo) bool {
+	return c.before != nil && !c.resent.Load() && info.silent(c.before)
+}
+
+func (i *tcpInfo) silent(before *tcpInfo) bool {
+	return i.DupAcks == before.DupAcks && i.BytesIn == before.BytesIn && i.acked() == before.acked()
+}
+
+func (i *tcpInfo) silentWait() time.Duration {
+	if i.SynRetrans > 0 {
+		// the RTT is a guess, or what Windows remembers of the address
+		return silentWait(0)
+	}
+	return silentWait(i.RttUs)
+}
+
+func watchSilent(raw syscall.RawConn) (wait time.Duration, silent func() bool) {
+	before := connInfo(raw)
+	if before == nil {
+		return 0, nil
+	}
+	return before.silentWait(), func() bool {
+		info := connInfo(raw)
+		return info != nil && info.silent(before)
+	}
+}
 
 // watchDecoy judges the decoy by SIO_TCP_INFO: no data back means the drop broke the
 // connection.
@@ -243,6 +324,7 @@ func (c *decoyConn) watchDecoy() {
 	}
 	acked := false
 	deadline := time.Now().Add(decoyAckWait)
+	lost := time.Now().Add(before.silentWait())
 	for wait := 5 * time.Millisecond; ; wait = min(2*wait, 100*time.Millisecond) {
 		info := connInfo(c.raw)
 		if info == nil {
@@ -250,9 +332,8 @@ func (c *decoyConn) watchDecoy() {
 		}
 		if !acked && info.InFlight == 0 && info.BytesOut-before.BytesOut >= uint64(c.end) {
 			acked, deadline = true, time.Now().Add(decoyVerdictWait)
-			// all acked with no retransmit: the server took the decoy itself. with WinDivert
-			// TCP never sent the decoy, so a clean ack proves nothing
-			if info.BytesRetrans == before.BytesRetrans && !c.divert {
+			// all acked with no retransmit: the server took the decoy itself
+			if info.BytesRetrans == before.BytesRetrans && !c.resent.Load() {
 				c.reportReached()
 			}
 		}
@@ -268,6 +349,10 @@ func (c *decoyConn) watchDecoy() {
 				errors.LogWarning(c.ctx, "Decoy222: no answer from ", c.addr, " after the decoy sent with ", c.drop)
 				ttls.failed(c.key, c.drop)
 			}
+			return
+		}
+		if time.Now().After(lost) && c.silent(info) {
+			c.giveUp()
 			return
 		}
 		time.Sleep(wait)
@@ -378,20 +463,21 @@ func waitOut(h windows.Handle, before *tcpInfo, n uint64) bool {
 }
 
 // finish frees the slot once Windows is done with the file: at the ack of the resent bytes.
-func (t *decoyFile) finish(raw syscall.RawConn) {
+func (t *decoyFile) finish(raw syscall.RawConn, acked chan<- struct{}) {
 	if t.started {
 		if s, _ := windows.WaitForSingleObject(t.event, uint32(decoyAckWait/time.Millisecond)); s != windows.WAIT_OBJECT_0 {
 			_ = raw.Control(func(fd uintptr) { _ = windows.CancelIoEx(windows.Handle(fd), &t.ov) })
 			_, _ = windows.WaitForSingleObject(t.event, windows.INFINITE)
 		}
 	}
+	close(acked)
 	t.file.Close()
 	_ = windows.CloseHandle(t.event)
 	<-slots
 }
 
-// decoySend: queued false means nothing was sent.
-func decoySend(ctx context.Context, raw syscall.RawConn, real, decoy []byte, drop decoyDrop, ipv6 bool) (queued bool, err error) {
+// decoySend: queued false means nothing was sent. acked closes when the server has real.
+func decoySend(ctx context.Context, raw syscall.RawConn, real, decoy []byte, drop decoyDrop, ipv6 bool, acked chan<- struct{}) (queued bool, err error) {
 	if len(real) != len(decoy) || len(real) == 0 {
 		return false, fmt.Errorf("internal error, the decoy and the real bytes differ in length")
 	}
@@ -406,103 +492,21 @@ func decoySend(ctx context.Context, raw syscall.RawConn, real, decoy []byte, dro
 	if cerr := raw.Control(func(fd uintptr) { queued, err = t.send(windows.Handle(fd), real, drop, ipv6) }); cerr != nil {
 		err = cerr
 	}
-	go t.finish(raw)
+	go t.finish(raw, acked)
 	return queued, err
 }
 
-func MeasureHop(ctx context.Context, conn net.Conn) int {
-	sc, ok := conn.(syscall.Conn)
-	addr, isTCP := conn.RemoteAddr().(*net.TCPAddr)
-	if !ok || !isTCP {
-		return -1
-	}
-	raw, err := sc.SyscallConn()
-	if err != nil {
-		return -1
-	}
-	return measureHop(ctx, raw, conn.LocalAddr(), addr, addr.IP.To4() == nil, nil)
-}
-
-// measureHop returns the lowest TTL whose SYN completes, 0 when none does, -1 when the real
-// socket is closed already. The probes leave from its local IP to take its route.
-func measureHop(ctx context.Context, raw syscall.RawConn, local net.Addr, remote *net.TCPAddr, ipv6 bool, controllers []Controller) int {
-	var info *tcpInfo
-	if raw.Control(func(fd uintptr) { info = handleInfo(windows.Handle(fd)) }) != nil {
-		return -1
-	}
-	h := &hopProbe{ctx: context.WithoutCancel(ctx), controllers: controllers, remote: remote.String(), ipv6: ipv6, wait: hopWait}
-	if la, ok := local.(*net.TCPAddr); ok {
-		h.local = &gonet.TCPAddr{IP: la.IP, Zone: la.Zone}
-	}
-	// a probe completes one round trip after it left, and the handshake just measured that
-	if info != nil && info.RttUs > 0 {
-		h.wait = min(hopWait, 2*time.Duration(info.RttUs)*time.Microsecond+100*time.Millisecond)
-	}
-	return searchHop(h.round)
-}
-
-type hopProbe struct {
-	ctx         context.Context
-	controllers []Controller
-	remote      string
-	local       gonet.Addr
-	ipv6        bool
-	wait        time.Duration
-}
-
-func (h *hopProbe) dial(ctx context.Context, ttl int) bool {
-	d := gonet.Dialer{LocalAddr: h.local, Control: func(network, address string, rc syscall.RawConn) error {
-		for _, ctl := range h.controllers {
-			if err := ctl(network, address, rc); err != nil {
-				return err
-			}
+// hopRoute returns the round trip time of the real socket, 0 when it was not measured, and how to
+// prepare a probe.
+func hopRoute(_ context.Context, raw syscall.RawConn, ipv6 bool) (rttUs uint32, prepare func(fd uintptr, ttl int) error, err error) {
+	err = raw.Control(func(fd uintptr) {
+		// after a second SYN it is a guess, or what Windows remembers of the address
+		if info := handleInfo(windows.Handle(fd)); info != nil && info.SynRetrans == 0 {
+			rttUs = info.RttUs
 		}
-		level, opt := ttlSockopt(h.ipv6)
-		var err error
-		if cerr := rc.Control(func(fd uintptr) { err = windows.SetsockoptInt(windows.Handle(fd), level, opt, ttl) }); cerr != nil {
-			return cerr
-		}
-		return err
-	}}
-	conn, err := d.DialContext(ctx, "tcp", h.remote)
-	if err != nil {
-		return false
-	}
-	// linger 0: a reset, so no probe stays half open at the server or in TIME_WAIT
-	if tc, ok := conn.(*gonet.TCPConn); ok {
-		_ = tc.SetLinger(0)
-	}
-	conn.Close()
-	return true
-}
-
-func (h *hopProbe) round(ttls []int) int {
-	ctx, cancel := context.WithCancel(h.ctx)
-	defer cancel()
-	got := make(chan int, len(ttls))
-	for _, ttl := range ttls {
-		go func() {
-			if !h.dial(ctx, ttl) {
-				ttl = 0
-			}
-			got <- ttl
-		}()
-	}
-	hop := 0
-	start := time.Now()
-	deadline := start.Add(h.wait)
-	for range ttls {
-		select {
-		case ttl := <-got:
-			if ttl > 0 && (hop == 0 || ttl < hop) {
-				if grace := max(hopGrace, time.Since(start)/4); hop == 0 && time.Until(deadline) > grace {
-					deadline = time.Now().Add(grace)
-				}
-				hop = ttl
-			}
-		case <-time.After(time.Until(deadline)):
-			return hop
-		}
-	}
-	return hop
+	})
+	return rttUs, func(fd uintptr, ttl int) error {
+		level, opt := ttlSockopt(ipv6)
+		return windows.SetsockoptInt(windows.Handle(fd), level, opt, ttl)
+	}, err
 }

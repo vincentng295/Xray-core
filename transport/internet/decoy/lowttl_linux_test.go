@@ -16,9 +16,9 @@ func TestAnswersAndLowersTTL(t *testing.T) {
 	}
 	c := newTTLCache()
 	key := "10.0.0.2>192.0.2.1:443"
-	first := c.decoyTTL(key, func() int { return 12 })
+	first := c.decoyTTL(key, func(int) int { return 12 })
 	c.reached(key, decoyDrop{kind: dropTTL, ttl: first})
-	if next := c.decoyTTL(key, func() int { return 12 }); first != 10 || next != 9 {
+	if next := c.decoyTTL(key, func(int) int { return 12 }); first != 10 || next != 9 {
 		t.Fatal(first, next)
 	}
 }
