@@ -8,4 +8,6 @@ import (
 )
 
 // AutoLowTTL is only implemented on Linux and Android.
-func AutoLowTTL(context.Context, gonet.Conn) (uint8, func(fake, server []byte)) { return 0, nil }
+func AutoLowTTL(context.Context, gonet.Conn, string) (uint8, func(fake, server []byte)) {
+	return 0, nil
+}

@@ -20,6 +20,8 @@ import (
 
 const (
 	divertWait = time.Second
+	// between the decoy and its second copy: a firewall that saw none lets only some packets through
+	divertAgain = 15 * time.Millisecond
 	// between the decoy and the rest: a firewall that handles the rest first blocks the
 	// connection, up to 2% of them when it follows at once
 	divertPause = 30 * time.Millisecond
@@ -43,17 +45,17 @@ var divertReady = sync.OnceValue(func() bool {
 	ctx := context.Background()
 	// the embedded drivers: no arm64 one
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {
-		errors.LogDebug(ctx, "Decoy222: no WinDivert driver for ", runtime.GOARCH, ", using the TransmitFile method instead")
+		errors.LogDebug(ctx, "Decoy222: no WinDivert driver for ", runtime.GOARCH, ", working without it")
 		return false
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		errors.LogDebug(ctx, "Decoy222: WinDivert needs xray to run as administrator, using the TransmitFile method instead")
+		errors.LogDebug(ctx, "Decoy222: WinDivert needs xray to run as administrator, working without it")
 		return false
 	}
 	// matches nothing: only loads the driver
 	h, err := openDivert(windivert.RejectAll())
 	if err != nil {
-		errors.LogWarning(ctx, "Decoy222: WinDivert did not start (", err, "), using the TransmitFile method instead")
+		errors.LogWarning(ctx, "Decoy222: WinDivert did not start (", err, "), working without it")
 		return false
 	}
 	h.Close()
@@ -184,8 +186,8 @@ func (p *divertPacket) fake(payload []byte, shift uint32, drop decoyDrop) (*dive
 }
 
 // divertSend writes real, takes its packets off the wire, and sends a decoy packet with the
-// same headers in place of each one. The real packets go out once the server's SACK of the
-// bytes that follow shows them missing. queued false means nothing was sent.
+// same headers in place of each one, twice in case one gets lost. The real packets go out once
+// the server's SACK of the bytes that follow shows them missing. queued false means nothing was sent.
 func (c *decoyConn) divertSend(real, decoy []byte, drop decoyDrop) (queued bool, err error) {
 	local, ok := c.LocalAddr().(*net.TCPAddr)
 	if !ok {
@@ -265,7 +267,11 @@ func (c *decoyConn) divertSend(real, decoy []byte, drop decoyDrop) (queued bool,
 		}
 		return true, err
 	}
-	c.resendFirst(filter, uint16(local.Port), packets, fakes)
+	c.resendFirst(filter, uint16(local.Port), packets)
+	time.Sleep(divertAgain)
+	for _, p := range fakes {
+		_ = p.inject(h)
+	}
 	time.Sleep(divertPause)
 	return true, nil
 }
@@ -297,9 +303,9 @@ func (p *divertPacket) isSACK() bool {
 // the server's ACK stops there, those are missing too: Windows takes them for resent, so they
 // go out from here.
 //
-// As long as the server stays silent the decoy may be lost, so fakes, its packets, go out
-// again: some firewalls hold back the rest until the missing bytes come.
-func (c *decoyConn) resendFirst(filter *windivert.Filter, port uint16, packets, fakes []*divertPacket) {
+// No decoy goes out any more: with servers that never send that SACK, repeating a get or post
+// decoy after the rest often made a firewall drop the real first part.
+func (c *decoyConn) resendFirst(filter *windivert.Filter, port uint16, packets []*divertPacket) {
 	before := connInfo(c.raw)
 	last := packets[len(packets)-1]
 	n := len(last.data) - last.ip - last.tcp
@@ -325,7 +331,6 @@ func (c *decoyConn) resendFirst(filter *windivert.Filter, port uint16, packets, 
 		return
 	}
 	rtt := time.Duration(before.RttUs) * time.Microsecond
-	again := max(2*rtt, 100*time.Millisecond)
 	var cut atomic.Pointer[divertPacket]
 	done := make(chan struct{})
 	go func() {
@@ -365,8 +370,7 @@ func (c *decoyConn) resendFirst(filter *windivert.Filter, port uint16, packets, 
 		defer h.Close()
 		// nothing past the first part is sent yet
 		end := before.BytesOut - uint64(before.BytesRetrans)
-		decoyed := time.Now()
-		for deadline := decoyed.Add(decoyAckWait); time.Now().Before(deadline); time.Sleep(resendPoll) {
+		for deadline := time.Now().Add(decoyAckWait); time.Now().Before(deadline); time.Sleep(resendPoll) {
 			info := connInfo(c.raw)
 			if info == nil || info.State != tcpEstablished {
 				break
@@ -377,14 +381,6 @@ func (c *decoyConn) resendFirst(filter *windivert.Filter, port uint16, packets, 
 					_ = p.inject(h)
 				}
 				break
-			}
-			// without a rest there is no SACK to wait for
-			if acked+uint64(info.InFlight) > end && c.silent(info) && time.Since(decoyed) > again {
-				decoyed = time.Now()
-				errors.LogInfo(c.ctx, "Decoy222: no answer from ", c.addr, ", the decoy is sent again")
-				for _, f := range fakes {
-					_ = f.inject(h)
-				}
 			}
 		}
 		_ = h.ShutdownRecv()

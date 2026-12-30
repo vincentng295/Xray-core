@@ -12,10 +12,11 @@ import (
 )
 
 // AutoLowTTL picks the TTL of a fake ClientHello sent beside conn: a little
-// under the measured hop count, cached like the decoy222 TTL. ttl is 0 when
+// under the measured hop count, cached like the decoy222 TTL. sni is the name of
+// the fake, the measuring probes carry it too. ttl is 0 when
 // unknown. Pass report the fake and the server's first bytes: a ServerHello
 // answering the fake means the TTL was too high, and lowers it from then on.
-func AutoLowTTL(ctx context.Context, conn gonet.Conn) (ttl uint8, report func(fake, server []byte)) {
+func AutoLowTTL(ctx context.Context, conn gonet.Conn, sni string) (ttl uint8, report func(fake, server []byte)) {
 	sc, ok := conn.(syscall.Conn)
 	addr, isTCP := conn.RemoteAddr().(*gonet.TCPAddr)
 	if !ok || !isTCP {
@@ -26,8 +27,8 @@ func AutoLowTTL(ctx context.Context, conn gonet.Conn) (ttl uint8, report func(fa
 		return 0, nil
 	}
 	key := ttlKey(conn.LocalAddr(), addr)
-	t := ttls.decoyTTL(key, func(near int) int {
-		return measureHop(ctx, raw, conn.LocalAddr(), addr, DialControllers(), near)
+	t := ttls.decoyTTL(key, func() int {
+		return measureHop(ctx, raw, conn.LocalAddr(), addr, DialControllers(), &decoyOption{method: decoyHello, decoy: sni})
 	})
 	if t <= 0 {
 		return 0, nil

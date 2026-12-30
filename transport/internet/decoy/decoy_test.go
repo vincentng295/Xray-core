@@ -5,13 +5,15 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 func hello(t *testing.T, name string) []byte {
 	t.Helper()
-	h, err := smallHello(name)
-	if err != nil {
-		t.Fatal(err)
+	h := ClientHello(name, utls.HelloIOS_12_1, 0)
+	if h == nil {
+		t.Fatal("no ClientHello")
 	}
 	return h
 }
@@ -93,7 +95,7 @@ func TestParse(t *testing.T) {
 		"0.a.com", "256.a.com", "+5.a.com", "017.a.com",
 		"auto-ipopt.chatgpt.com", "hellostart.auto.chatgpt.com", "hostname.17.chatgpt.com", "embed.auto-ipopt.a.com", "get.auto-ipopt.a.com",
 		"embed.md5.a.com", "embed.ipopt.a.com",
-		"hex.0x47455", "hex.0xzz", "hex.0x", "hex.SSH-2.0-OpenSSH", "hex.auto.4745542", "hex.auto.4745542F20", "hex.auto.chatgpt.com", "hex.auto.",
+		"hex.0x47455", "hex.0xzz", "hex.0x", "hex.SSH-2.0-OpenSSH", "hex.auto.4745542", "hex.17", "hex.17.", "hex.auto.chatgpt.com", "hex.auto.",
 		"auto.1.2.3.4", "auto.a.com.", "auto.a b.com", "auto.a..com", "auto.a_b.com",
 		"auto." + strings.Repeat("a", 64) + ".com", "auto." + strings.Repeat("a.", 127) + "com",
 	} {
@@ -212,7 +214,6 @@ func TestPlanPerMethod(t *testing.T) {
 func TestPlanFallbacks(t *testing.T) {
 	h := hello(t, "blocked-site.example.org")
 	long := strings.Repeat("a", 60) + ".example.com"
-	tooLong := func(string, int) []byte { return make([]byte, len(h)) }
 	for _, c := range []struct {
 		name string
 		data []byte
@@ -221,11 +222,10 @@ func TestPlanFallbacks(t *testing.T) {
 		why  string
 		ok   bool
 	}{
-		{"hello callback too long", h, decoyOption{decoy: "a.com", hello: tooLong}, "hello", "", true},
-		{"hello callback gives none", h, decoyOption{decoy: "a.com", hello: func(string, int) []byte { return nil }}, "hello", "", true},
-		{"hello not whole", h[:len(h)-1], decoyOption{decoy: "a.com"}, "", "hello: the ClientHello is not whole in the write, or not longer than the decoy; swap: the ClientHello is not one whole record", false},
-		{"swap with a name the session ID can't absorb", h, decoyOption{method: decoySwap, decoy: long}, "", "swap: the session ID is too short for the longer name", false},
-		{"hex as long as the hello", h, decoyOption{method: decoyHex, raw: make([]byte, len(h))}, "", "the hex decoy is not shorter than the ClientHello", false},
+		{"hello not whole", h[:len(h)-1], decoyOption{decoy: "a.com"}, "", "hello: the ClientHello is not whole in the write, or too short for the decoy; swap: the ClientHello is not one whole record", false},
+		{"swap with a name the session ID can't absorb", h, decoyOption{method: decoySwap, decoy: long}, "hello", "swap: the session ID is too short for the longer name", true},
+		{"hex as long as the hello", h, decoyOption{method: decoyHex, raw: make([]byte, len(h))}, "hex", "", true},
+		{"hex too long for the hello", h, decoyOption{method: decoyHex, raw: make([]byte, 6*len(h))}, "", "the ClientHello is not whole in the write, or too short for the hex decoy", false},
 	} {
 		plan, ok := buildDecoyPlan(c.data, &c.o)
 		if ok != c.ok || plan.how != c.how || plan.why != c.why || len(plan.real) != len(plan.decoy) {
@@ -246,35 +246,13 @@ func TestSwapPlanSendsAWholeDecoyThenARecord(t *testing.T) {
 	}
 }
 
-func TestDecoyHelloIsFreshPerConnection(t *testing.T) {
-	a, err := freshHello("fresh.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := freshHello("fresh.example.com")
-	wellFormed(t, a)
-	wellFormed(t, b)
-	if nameOf(t, a) != "fresh.example.com" || len(a) != len(b) {
-		t.Fatalf("name %q, lengths %d and %d", nameOf(t, a), len(a), len(b))
-	}
-	differ := 0
-	for i := range a {
-		if a[i] != b[i] {
-			differ++
-		}
-	}
-	if differ < 70 || differ > 96 || bytes.Equal(helloSessionID(a), helloSessionID(b)) {
-		t.Fatalf("%d bytes differ between two decoys, want the 96 random ones", differ)
-	}
-}
-
 func TestHexClientHelloIsFreshPerConnection(t *testing.T) {
 	real := hello(t, "real.example.org")
-	small := hello(t, "a.com")
+	small := ClientHello("a.com", utls.HelloChrome_120, 0)
 	o, _ := Parse("hex.auto." + hex.EncodeToString(small))
 	a, _ := buildDecoyPlan(real, o)
 	b, _ := buildDecoyPlan(real, o)
-	if len(o.fresh) != 3 || bytes.Equal(a.decoy, b.decoy) || bytes.Equal(helloSessionID(a.decoy), helloSessionID(b.decoy)) || nameOf(t, a.decoy) != "a.com" {
+	if len(o.fresh) != 4 || bytes.Equal(a.decoy, b.decoy) || bytes.Equal(helloSessionID(a.decoy), helloSessionID(b.decoy)) || nameOf(t, a.decoy) != "a.com" {
 		t.Fatalf("a ClientHello hex decoy must change per connection and keep its name: %d spans", len(o.fresh))
 	}
 	for cut := range small {
@@ -307,7 +285,7 @@ func TestSecondHelloAt(t *testing.T) {
 
 func TestRequestDecoyLength(t *testing.T) {
 	name := strings.Repeat("a.", 125) + "com"
-	for n := 1; n <= requestDecoyBytes; n++ {
+	for n := 1; n <= onePacket; n++ {
 		if d := requestDecoy("POST", "/api", name, n); len(d) != n {
 			t.Fatalf("n %d: %d bytes", n, len(d))
 		}

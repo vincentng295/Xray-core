@@ -201,7 +201,7 @@ func NewConn(conn net.Conn, method Method, fakeSNI string, maxInjections int, tt
 	sock := socketOf(conn)
 	var report func(fake, server []byte)
 	if method == MethodLowTTL && ttl == 0 {
-		ttl, report = decoy.AutoLowTTL(context.Background(), sock)
+		ttl, report = decoy.AutoLowTTL(context.Background(), sock, fakeSNI)
 		if ttl == 0 {
 			ttl = DefaultLowTTL
 		}
