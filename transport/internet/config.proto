@@ -149,6 +149,10 @@ message SocketConfig {
   HappyEyeballsConfig happy_eyeballs = 22;
 
   repeated string trusted_x_forwarded_for = 23;
+
+  // DialMode is a ";"-separated list of tricks for the first writes of a
+  // dialed TCP connection, see dialmode.go.
+  string dial_mode = 24;
 }
 
 message HappyEyeballsConfig {

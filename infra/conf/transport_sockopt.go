@@ -1,8 +1,10 @@
 package conf
 
 import (
+	"context"
 	"encoding/json"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -61,6 +63,7 @@ type SocketConfig struct {
 	TcpMptcp              bool                   `json:"tcpMptcp"`
 	CustomSockopt         []*CustomSockoptConfig `json:"customSockopt"`
 	AddressPortStrategy   string                 `json:"addressPortStrategy"`
+	DialMode              string                 `json:"dialMode"`
 	HappyEyeballsSettings *HappyEyeballsConfig   `json:"happyEyeballs"`
 	TrustedXForwardedFor  []string               `json:"trustedXForwardedFor"`
 }
@@ -162,7 +165,25 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		happyEyeballs.MaxConcurrentTry = c.HappyEyeballsSettings.MaxConcurrentTry
 	}
 
+	decoyOpt, err := internet.CheckDialMode(c.DialMode)
+	if err != nil {
+		return nil, err
+	}
+	if decoyOpt != nil {
+		switch {
+		case runtime.GOOS != "linux" && runtime.GOOS != "android" && runtime.GOOS != "windows":
+			return nil, errors.New(`dialMode "Decoy222" works only on Linux, Android and Windows`)
+		case tfo > 0 || c.TcpMptcp:
+			return nil, errors.New(`dialMode "Decoy222" can't be combined with tcpFastOpen or tcpMptcp`)
+		case c.DialerProxy != "":
+			errors.LogWarning(context.Background(), `dialMode "Decoy222" does nothing on an outbound with dialerProxy "`, c.DialerProxy, `": set it on that outbound`)
+		case decoyOpt.Warning() != "":
+			errors.LogWarning(context.Background(), `dialMode "Decoy222": `, decoyOpt.Warning())
+		}
+	}
+
 	return &internet.SocketConfig{
+		DialMode:             c.DialMode,
 		Mark:                 c.Mark,
 		Tfo:                  tfo,
 		Tproxy:               tproxy,

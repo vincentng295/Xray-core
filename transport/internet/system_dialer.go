@@ -3,7 +3,9 @@ package internet
 import (
 	"context"
 	go_errors "errors"
+	"github.com/xtls/xray-core/transport/internet/decoy"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -49,7 +51,50 @@ func resolveSrcAddr(network net.Network, src net.Address) net.Addr {
 	}
 }
 
+var decoyUDPWarning sync.Once
+
+// Dial dials dest and applies sockopt's dialMode to a TCP connection.
 func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
+	// parsed before the dial, so that a bad dialMode fails without one
+	var opts *dialModeOptions
+	if dialMode := sockopt.GetDialMode(); dialMode != "" {
+		var err error
+		if opts, err = parseDialMode(dialMode); err != nil {
+			return nil, err
+		}
+	}
+	conn, err := d.dialSystem(ctx, src, dest, sockopt)
+	if err != nil || opts == nil {
+		return conn, err
+	}
+	if opts.fakeSni != nil {
+		if dest.Network != net.Network_TCP {
+			decoyUDPWarning.Do(func() {
+				errors.LogWarning(ctx, `dialMode "Decoy222" acts on TCP only: UDP and QUIC connections are sent as they are`)
+			})
+			return conn, nil
+		}
+		ControllersLock.Lock()
+		controllers := slices.Clone(Controllers)
+		ControllersLock.Unlock()
+		wrapped, err := decoy.NewConn(ctx, conn, opts.fakeSni, controllers)
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return wrapped, nil
+	}
+	if dest.Network == net.Network_TCP {
+		ipv6 := addrIsIPv6(conn.RemoteAddr())
+		oob, ttl := forFamily(opts.oob, ipv6), forFamily(opts.ttl, ipv6)
+		if len(oob) > 0 || len(ttl) > 0 {
+			conn = newDialModeConn(conn, oob, ttl, ipv6)
+		}
+	}
+	return conn, nil
+}
+
+func (d *DefaultSystemDialer) dialSystem(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
 	errors.LogDebug(ctx, "dialing to "+dest.String())
 
 	if dest.Network == net.Network_UDP {
