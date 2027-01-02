@@ -36,6 +36,8 @@ type DNS struct {
 	domainMatcher          geodata.DomainMatcher
 	matcherInfos           []*DomainMatcherInfo
 	checkSystem            bool
+	dns64                  dns64Mode
+	v6Only                 bool // UseIPv6+DNS64
 	script                 *scriptEngine
 }
 
@@ -57,7 +59,17 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 
 	var ipOption dns.IPOption
 	checkSystem := false
+	dns64 := dns64Off
+	v6Only := false
 	switch config.QueryStrategy {
+	case QueryStrategy_USE_IP_DNS64, QueryStrategy_USE_IP6_DNS64:
+		// Name servers must be able to ask A for the synthesis.
+		ipOption = dns.IPOption{IPv4Enable: true, IPv6Enable: true}
+		dns64 = dns64Fallback
+		v6Only = config.QueryStrategy == QueryStrategy_USE_IP6_DNS64
+	case QueryStrategy_USE_IP4_DNS64:
+		ipOption = dns.IPOption{IPv4Enable: true}
+		dns64 = dns64Always
 	case QueryStrategy_USE_IP:
 		ipOption = dns.IPOption{
 			IPv4Enable: true,
@@ -162,6 +174,9 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 			tag = ns.Tag
 		}
 
+		if ns.QueryStrategy >= QueryStrategy_USE_IP_DNS64 {
+			return nil, errors.New("+DNS64 is only supported in the global queryStrategy, not in ", ns.Address)
+		}
 		clientIPOption := ResolveIpOptionOverride(ns.QueryStrategy, ipOption)
 		if !clientIPOption.IPv4Enable && !clientIPOption.IPv6Enable {
 			return nil, errors.New("no QueryStrategy available for ", ns.Address)
@@ -199,6 +214,8 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 		disableFallbackIfMatch: config.DisableFallbackIfMatch,
 		enableParallelQuery:    config.EnableParallelQuery,
 		checkSystem:            checkSystem,
+		dns64:                  dns64,
+		v6Only:                 v6Only,
 		script:                 script,
 	}
 	s.ctx, s.cancel = context.WithCancel(context.WithValue(ctx, dnsKey{}, s))
@@ -265,6 +282,25 @@ func (s *DNS) MayUseSystemResolver() bool {
 
 // LookupIP implements dns.Client.
 func (s *DNS) LookupIP(ctx context.Context, domain string, option dns.IPOption) ([]net.IP, uint32, error) {
+	if s.dns64 == dns64Off {
+		return s.lookupIP(ctx, domain, option)
+	}
+	if s.v6Only {
+		if !option.IPv6Enable {
+			return nil, 0, dns.ErrEmptyResponse
+		}
+		option.IPv4Enable = false
+	}
+	// A lookups and dual-stack lookups already get the real IPv4 addresses.
+	if option.IPv4Enable || !option.IPv6Enable {
+		return s.lookupIP(ctx, domain, option)
+	}
+	return lookup64(s.dns64, option, func(o dns.IPOption) ([]net.IP, uint32, error) {
+		return s.lookupIP(ctx, domain, o)
+	})
+}
+
+func (s *DNS) lookupIP(ctx context.Context, domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	if ctx == nil {
 		ctx = s.ctx
 	} else {

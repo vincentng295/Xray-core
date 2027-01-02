@@ -436,7 +436,24 @@ func (c *DNSConfig) Build() (*dns.Config, error) {
 }
 
 func resolveQueryStrategy(queryStrategy string) dns.QueryStrategy {
-	switch strings.ToLower(queryStrategy) {
+	name := strings.ToLower(queryStrategy)
+	// The DNS module treats ForceIP* like UseIP*.
+	if rest, ok := strings.CutPrefix(name, "force"); ok {
+		name = "use" + rest
+	}
+	if base, ok := strings.CutSuffix(name, "+dns64"); ok {
+		switch resolveQueryStrategy(base) {
+		case dns.QueryStrategy_USE_IP4:
+			return dns.QueryStrategy_USE_IP4_DNS64
+		case dns.QueryStrategy_USE_IP6:
+			return dns.QueryStrategy_USE_IP6_DNS64
+		case dns.QueryStrategy_USE_SYS:
+			return dns.QueryStrategy_USE_SYS // no DNS64 variant
+		default:
+			return dns.QueryStrategy_USE_IP_DNS64
+		}
+	}
+	switch name {
 	case "useip", "use_ip", "use-ip":
 		return dns.QueryStrategy_USE_IP
 	case "useip4", "useipv4", "use_ip4", "use_ipv4", "use_ip_v4", "use-ip4", "use-ipv4", "use-ip-v4":

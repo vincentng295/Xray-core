@@ -259,6 +259,9 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 		ctx = session.ContextWithOutbound(ctx, ob)
 	}
 	ob.OriginalTarget = destination
+	// OriginalTarget keeps the client's address (process rules and replies need
+	// it); everything after this sees the IPv4 destination.
+	destination = translateNAT64(destination)
 	ob.Target = destination
 	content := session.ContentFromContext(ctx)
 	if content == nil {
@@ -316,6 +319,9 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		ctx = session.ContextWithOutbound(ctx, ob)
 	}
 	ob.OriginalTarget = destination
+	// OriginalTarget keeps the client's address (process rules and replies need
+	// it); everything after this sees the IPv4 destination.
+	destination = translateNAT64(destination)
 	ob.Target = destination
 	content := session.ContentFromContext(ctx)
 	if content == nil {
@@ -470,6 +476,10 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 		common.Close(link.Writer)
 		common.Interrupt(link.Reader)
 		return
+	}
+
+	if ob.Target.Network == net.Network_UDP {
+		link = wrapNAT64(link, ob.OriginalTarget.Address)
 	}
 
 	ob.Tag = handler.Tag()

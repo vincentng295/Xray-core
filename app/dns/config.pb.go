@@ -87,6 +87,10 @@ const (
 	QueryStrategy_USE_IP4 QueryStrategy = 1
 	QueryStrategy_USE_IP6 QueryStrategy = 2
 	QueryStrategy_USE_SYS QueryStrategy = 3
+	// DNS64 (64:ff9b:1::/96). Only for the global query_strategy.
+	QueryStrategy_USE_IP_DNS64  QueryStrategy = 4
+	QueryStrategy_USE_IP4_DNS64 QueryStrategy = 5
+	QueryStrategy_USE_IP6_DNS64 QueryStrategy = 6
 )
 
 // Enum value maps for QueryStrategy.
@@ -96,12 +100,18 @@ var (
 		1: "USE_IP4",
 		2: "USE_IP6",
 		3: "USE_SYS",
+		4: "USE_IP_DNS64",
+		5: "USE_IP4_DNS64",
+		6: "USE_IP6_DNS64",
 	}
 	QueryStrategy_value = map[string]int32{
-		"USE_IP":  0,
-		"USE_IP4": 1,
-		"USE_IP6": 2,
-		"USE_SYS": 3,
+		"USE_IP":        0,
+		"USE_IP4":       1,
+		"USE_IP6":       2,
+		"USE_SYS":       3,
+		"USE_IP_DNS64":  4,
+		"USE_IP4_DNS64": 5,
+		"USE_IP6_DNS64": 6,
 	}
 )
 
@@ -575,13 +585,16 @@ const file_app_dns_config_proto_rawDesc = "" +
 	"\aROUTING\x10\x01\x12\f\n" +
 	"\bOUTBOUND\x10\x02\x12\n" +
 	"\n" +
-	"\x06HIJACK\x10\x03*B\n" +
+	"\x06HIJACK\x10\x03*z\n" +
 	"\rQueryStrategy\x12\n" +
 	"\n" +
 	"\x06USE_IP\x10\x00\x12\v\n" +
 	"\aUSE_IP4\x10\x01\x12\v\n" +
 	"\aUSE_IP6\x10\x02\x12\v\n" +
-	"\aUSE_SYS\x10\x03BF\n" +
+	"\aUSE_SYS\x10\x03\x12\x10\n" +
+	"\fUSE_IP_DNS64\x10\x04\x12\x11\n" +
+	"\rUSE_IP4_DNS64\x10\x05\x12\x11\n" +
+	"\rUSE_IP6_DNS64\x10\x06BF\n" +
 	"\x10com.xray.app.dnsP\x01Z!github.com/xtls/xray-core/app/dns\xaa\x02\fXray.App.Dnsb\x06proto3"
 
 var (

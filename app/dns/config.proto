@@ -49,6 +49,10 @@ enum QueryStrategy {
   USE_IP4 = 1;
   USE_IP6 = 2;
   USE_SYS = 3;
+  // DNS64 (64:ff9b:1::/96). Only for the global query_strategy.
+  USE_IP_DNS64 = 4;
+  USE_IP4_DNS64 = 5;
+  USE_IP6_DNS64 = 6;
 }
 
 message Config {

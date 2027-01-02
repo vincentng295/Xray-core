@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	dnsapp "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
@@ -81,10 +82,10 @@ func (FakeDNSPostProcessingStage) Process(config *Config) error {
 			}
 		}
 
-		switch strings.ToLower(config.DNSConfig.QueryStrategy) {
-		case "useip4", "useipv4", "use_ip4", "use_ipv4", "use_ip_v4", "use-ip4", "use-ipv4", "use-ip-v4":
+		switch resolveQueryStrategy(config.DNSConfig.QueryStrategy) {
+		case dnsapp.QueryStrategy_USE_IP4, dnsapp.QueryStrategy_USE_IP4_DNS64:
 			isIPv4Enable, isIPv6Enable = true, false
-		case "useip6", "useipv6", "use_ip6", "use_ipv6", "use_ip_v6", "use-ip6", "use-ipv6", "use-ip-v6":
+		case dnsapp.QueryStrategy_USE_IP6, dnsapp.QueryStrategy_USE_IP6_DNS64:
 			isIPv4Enable, isIPv6Enable = false, true
 		}
 	}

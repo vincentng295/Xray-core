@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/common/net/nat64"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -81,6 +82,11 @@ func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, lo
 
 	if err == nil && len(ips) == 0 {
 		return nil, dns.ErrEmptyResponse
+	}
+	for i, ip := range ips {
+		if v4, ok := nat64.Extract(ip); ok {
+			ips[i] = v4 // DNS64 answers are dialed as IPv4
+		}
 	}
 	return ips, err
 }
@@ -217,6 +223,8 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 			origTargetAddr = ob.Target.Address
 		}
 	}
+	// NAT64 destinations from a config or from a dial to the original target.
+	dest.Address, _ = nat64.Address(dest.Address)
 	if sockopt == nil {
 		return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
 	}
